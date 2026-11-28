@@ -239,7 +239,12 @@ function fxView(ctx) {
       const t = val(`${base}|C`);
       const pick = () => { S.slot[ctx] = s; render(); };
       return h('div', { class: `slot${s === slot ? ' sel' : ''}${val(`${base}|A`) ? ' on' : ''}`, onclick: pick },
-        h('button', { class: 'letter', onclick: pick }, s),
+        // pink = FX TARGET, the FX the [INPUT FX]/[TRACK FX] knob controls (as on the unit)
+        h('button', {
+          class: `letter${BANKS[val(`${ctx}/${bank}|C`)] === s ? ' target' : ''}`,
+          title: BANKS[val(`${ctx}/${bank}|C`)] === s ? 'FX TARGET' : '',
+          onclick: pick,
+        }, s),
         check(`${base}|A`),
         h('select', {
           class: mark(`${base}|C`),
