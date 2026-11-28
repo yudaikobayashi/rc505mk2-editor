@@ -181,32 +181,29 @@ function choice(key, labels) {
   }, opts);
 }
 
-// Offset encodings (e.g. -20..+20 stored as 0..40) are typed in shown units.
-function number(key, e) {
+// A plain <input type=range> with the shown value next to it.
+function slider(key, e) {
   const v = val(key);
-  const k = e.k ?? 0;
-  const max = Math.max(e.max, v);
-  const shown = e.show(v);
-  return h('span', {},
+  const min = Math.min(e.min, v), max = Math.max(e.max, v);
+  const out = h('span', { class: 'val' }, e.show(v));
+  return h('span', { class: 'slider' },
     h('input', {
-      type: 'number', min: e.min + k, max: max + k, step: 1, value: v + k, class: mark(key),
-      onchange: ev => {
-        const n = Number(ev.target.value) - k;
-        if (Number.isInteger(n) && n >= e.min && n <= max) set(key, n); else render();
-      },
+      type: 'range', min, max, step: 1, value: v, class: mark(key),
+      oninput: ev => { out.textContent = e.show(Number(ev.target.value)); },
+      onchange: ev => set(key, Number(ev.target.value)),
     }),
-    k === 0 && shown !== String(v) ? ` ${shown}` : '',
-    e.guess ? h('span', { class: 'muted', title: 'Range and display not confirmed' }, ' (?)') : '');
+    out,
+    e.guess ? h('span', { class: 'muted', title: 'Range or display not confirmed' }, ' (?)') : '');
 }
 
 function row(label, ctl) {
   return h('tr', {}, h('th', {}, label), h('td', {}, ctl));
 }
 
-function paramRow(key, p) {
+function paramRow(key, p, fxName) {
   if (!has(key)) return null;
-  const e = enc(p.enc);
-  return row(p.name, e.labels ? choice(key, e.labels) : number(key, e));
+  const e = enc(p, fxName);
+  return row(p.name, e.labels && e.labels.length <= 12 ? choice(key, e.labels) : slider(key, e));
 }
 
 // ---------------------------------------------------------------- views
@@ -215,19 +212,18 @@ function fxView(ctx) {
   const bank = S.bank[ctx] ?? BANKS[start] ?? 'A';
   const slot = S.slot[ctx];
 
-  const bankBar = h('p', {}, 'Bank: ', BANKS.map((b, i) =>
+  const bankBar = h('div', { class: 'bar' }, BANKS.map((b, i) =>
     h('button', {
       class: b === bank ? 'sel' : '',
       onclick: () => { S.bank[ctx] = b; render(); },
-    }, b + (i === start ? ' *' : ''))),
-    h('span', { class: 'muted' }, '  * = bank at memory load'));
+    }, `BANK ${b}${i === start ? ' (LOAD)' : ''}`)));
 
   const bankTable = h('table', {},
     row('SW', check(`${ctx}/${bank}|A`)),
     row('MODE', choice(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI'])),
     row('FX TARGET', choice(`${ctx}/${bank}|C`, BANKS)),
-    row('Load bank', BANKS.indexOf(bank) === start ? 'This bank'
-      : h('button', { onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, 'Use this bank at load')));
+    row('LOAD BANK', BANKS.indexOf(bank) === start ? 'Yes'
+      : h('button', { onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, 'Make this the load bank')));
 
   const types = FX_TYPES[ctx].map(([i, n]) => [i, pretty(n)]);
   const slots = h('table', { class: 'slots' },
@@ -249,18 +245,18 @@ function fxView(ctx) {
   const tname = typeName(ctx, val(`${base}|C`));
   const seqKey = `${ctx}/${bank}${slot}_${tname}_SEQ`;
   const seq = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`)
-    ? [h('h4', {}, 'SEQUENCER'), h('table', {}, FX_PARAMS[`${tname}_SEQ`].map(p => paramRow(`${seqKey}|${p.tag}`, p)))]
+    ? [h('h4', {}, 'SEQUENCER'), h('table', {}, FX_PARAMS[`${tname}_SEQ`].map(p => paramRow(`${seqKey}|${p.tag}`, p, `${tname}_SEQ`)))]
     : null;
 
   return [
     bankBar,
-    h('h3', {}, `Bank ${bank}`), bankTable,
-    h('h3', {}, 'FX A-D'), slots,
-    h('h3', {}, `FX ${slot}: ${pretty(tname)}`),
+    h('h3', {}, `BANK ${bank}`), bankTable,
+    h('h3', {}, `BANK ${bank}: FX A-D`), slots,
+    h('h3', {}, `BANK ${bank} FX ${slot}: ${pretty(tname)}`),
     h('table', {},
       row('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
       row('INSERT', choice(`${base}|D`, INSERT[ctx])),
-      (FX_PARAMS[tname] ?? []).map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p))),
+      (FX_PARAMS[tname] ?? []).map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p, tname))),
     seq,
   ];
 }
@@ -329,14 +325,19 @@ function render() {
     app.replaceChildren(header, h('p', {}, 'Open the ROLAND folder of the RC-505mkII.'));
     return;
   }
-  const tabs = h('p', {}, [['ifx', 'INPUT FX'], ['tfx', 'TRACK FX'], ['mem', 'MEMORY']].map(([k, l]) =>
+  const tabs = h('div', { class: 'bar tabs' }, [['ifx', 'INPUT FX'], ['tfx', 'TRACK FX'], ['mem', 'MEMORY']].map(([k, l]) =>
     h('button', { class: S.tab === k ? 'sel' : '', onclick: () => { S.tab = k; render(); } }, l)));
   const body = !mem() ? h('p', {}, 'No such memory.') : S.tab === 'mem' ? memoryView() : fxView(S.tab);
+  // keep the scroll positions across a re-render
+  const navTop = app.querySelector('nav')?.scrollTop ?? 0;
+  const mainTop = app.querySelector('main')?.scrollTop ?? 0;
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
-      h('h2', {}, `${String(S.sel).padStart(2, '0')} ${nameOf(S.sel).trimEnd()}`),
+      h('h2', {}, `MEMORY ${String(S.sel).padStart(2, '0')}: ${nameOf(S.sel).trimEnd()}`),
       tabs, body)));
+  app.querySelector('nav').scrollTop = navTop;
+  app.querySelector('main').scrollTop = mainTop;
 }
 
 const demo = new URLSearchParams(location.search).get('demo');

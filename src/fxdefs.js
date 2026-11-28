@@ -1079,14 +1079,14 @@ export const FX_PARAMS = {
    "enc": "reverseCentered50"
   },
   {
-   "name": "CARRIER THRU",
+   "name": "BALANCE",
    "tag": "E",
-   "enc": "reverseOnOff"
+   "enc": "reverseNum"
   },
   {
-   "name": "BALANCE",
+   "name": "CARRIER THRU",
    "tag": "F",
-   "enc": "reverseNum"
+   "enc": "reverseOnOff"
   }
  ],
  "OSC_VOCODER": [
