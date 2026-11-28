@@ -218,18 +218,19 @@ function fxView(ctx) {
   const bank = S.bank[ctx] ?? BANKS[start] ?? 'A';
   const slot = S.slot[ctx];
 
-  const bankBar = h('div', { class: 'seg' }, BANKS.map((b, i) =>
-    h('button', {
-      class: `${b === bank ? 'sel' : ''}${val(`${ctx}/${b}|A`) ? '' : ' dim'}`,
+  // Like the unit: the [A]-[D] buttons pick the bank, and the selected bank lights blue.
+  const bankBar = h('div', { class: 'banks' },
+    h('span', { class: 'banklabel' }, 'BANK'),
+    BANKS.map(b => h('button', {
+      class: b === bank ? 'sel' : '',
       onclick: () => { S.bank[ctx] = b; render(); },
-    }, `Bank ${b}`, h('small', { class: i === start ? '' : 'hide' }, 'LOAD'))));
+    }, b)));
 
   const bankPanel = panel(`Bank ${bank}`,
     field('SW', check(`${ctx}/${bank}|A`)),
     field('MODE', choice(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI'])),
     field('FX TARGET', choice(`${ctx}/${bank}|C`, BANKS)),
-    field('LOAD BANK', BANKS.indexOf(bank) === start ? h('span', {}, 'Yes')
-      : h('button', { class: 'small', onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, 'Set')));
+    field('BANK AT LOAD', choice(`${ctx}/SETUP|A`, BANKS)));
 
   const types = FX_TYPES[ctx].map(([i, n]) => [i, pretty(n)]);
   const slotsPanel = panel('FX',

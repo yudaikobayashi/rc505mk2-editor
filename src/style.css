@@ -118,3 +118,12 @@ button.onoff { width: 60px; padding: 0; font-weight: 700; font-size: 12px; lette
 button.onoff.on, button.onoff.on:hover { background: #1f9d55; border-color: #1f9d55; color: #fff; }
 button.onoff:not(.on):hover { background: #e8eaed; }
 header button:not(.primary):first-of-type { width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* bank buttons: like the unit's [A]-[D] in bank mode (selected bank lights blue) */
+.banks { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+.banklabel { font-size: 12px; font-weight: 700; color: var(--sub); letter-spacing: .6px; width: 48px; }
+.banks button { width: 44px; height: 44px; padding: 0; font-size: 18px; font-weight: 700; border-radius: 8px; }
+.banks button.sel, .banks button.sel:hover { background: #2563eb; border-color: #2563eb; color: #fff; box-shadow: 0 0 0 3px #bfd3fb; }
+
+/* FX on/off: like the unit's [A]-[D] (lit red = on, unlit = off) */
+button.onoff.on, button.onoff.on:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
