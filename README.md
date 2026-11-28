@@ -5,7 +5,7 @@ Edit the settings files of a BOSS RC-505mkII (ROLAND/DATA/MEMORY*.RC0) in the br
 ## Use
 
 ```sh
-python -m http.server 8002 --bind 127.0.0.1
+python tools/serve.py 8002
 ```
 
 1. Open http://localhost:8002/ in Chrome.
