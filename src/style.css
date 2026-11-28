@@ -20,10 +20,15 @@ table { border-collapse: collapse; }
 th { text-align: left; font-weight: normal; color: #555; padding: 3px 16px 3px 0; }
 td { padding: 3px 8px 3px 0; }
 .slots tr.sel td { background: #dfe8fa; }
-.slider { display: inline-flex; align-items: center; gap: 10px; }
-.slider input { width: 280px; }
+.slider { display: flex; align-items: center; gap: 10px; }
+.slider input { flex: 1; min-width: 160px; }
 .val { min-width: 70px; font-variant-numeric: tabular-nums; }
 
 .chg { outline: 2px solid #e0a800; }
 .muted { color: #777; }
 .confirm { border: 1px solid #e0a800; padding: 4px 12px 10px; margin-bottom: 10px; }
+nav button.unused { color: #999; }
+.cols { display: grid; grid-template-columns: max-content minmax(360px, 1fr) minmax(360px, 1fr); gap: 40px; align-items: start; }
+.params { width: 100%; }
+.params th { width: 130px; white-space: nowrap; }
+tr.unused th, tr.unused .val { color: #bbb; }

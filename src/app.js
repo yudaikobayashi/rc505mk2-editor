@@ -79,10 +79,8 @@ async function openFolder() {
   S.edits.clear();
   S.msg = 'Loading...';
   render();
-  for (let no = 1; no <= 99; no++) {
-    const p = await readPair(dir, no);
-    if (p) S.mems.set(no, p);
-  }
+  const pairs = await Promise.all(Array.from({ length: 99 }, (_, i) => readPair(dir, i + 1)));
+  pairs.forEach((p, i) => p && S.mems.set(i + 1, p));
   S.msg = '';
   if (!S.mems.has(S.sel)) S.sel = [...S.mems.keys()][0] ?? 1;
   render();
@@ -92,17 +90,17 @@ async function openFolder() {
 async function openDemo(base) {
   S.msg = 'Loading...';
   render();
-  for (let no = 1; no <= 99; no++) {
+  const pairs = await Promise.all(Array.from({ length: 99 }, async (_, i) => {
     const files = await Promise.all(['A', 'B'].map(async c => {
-      const n = `MEMORY${String(no).padStart(3, '0')}${c}.RC0`;
+      const n = `MEMORY${String(i + 1).padStart(3, '0')}${c}.RC0`;
       const r = await fetch(`${base}/${n}`);
       if (!r.ok) return null;
       const text = bytesToText(new Uint8Array(await r.arrayBuffer()));
       return { name: n, text, doc: parse(text) };
     }));
-    const p = pickCurrent(...files);
-    if (p.cur) S.mems.set(no, p);
-  }
+    return pickCurrent(...files);
+  }));
+  pairs.forEach((p, i) => p.cur && S.mems.set(i + 1, p));
   S.msg = 'Preview (read-only)';
   S.demo = true;
   render();
@@ -245,19 +243,29 @@ function fxView(ctx) {
   const tname = typeName(ctx, val(`${base}|C`));
   const seqKey = `${ctx}/${bank}${slot}_${tname}_SEQ`;
   const seq = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`)
-    ? [h('h4', {}, 'SEQUENCER'), h('table', {}, FX_PARAMS[`${tname}_SEQ`].map(p => paramRow(`${seqKey}|${p.tag}`, p, `${tname}_SEQ`)))]
+    ? h('div', { class: 'col' }, h('h3', {}, `FX ${slot} SEQUENCER`),
+      h('table', { class: 'params' }, FX_PARAMS[`${tname}_SEQ`].map(p => {
+        const r = paramRow(`${seqKey}|${p.tag}`, p, `${tname}_SEQ`);
+        // steps past SEQ MAX are not played
+        const step = /^STEP (\d+)$/.exec(p.name);
+        if (r && step && Number(step[1]) > val(`${seqKey}|F`) + 1) r.className = 'unused';
+        return r;
+      })))
     : null;
 
   return [
     bankBar,
-    h('h3', {}, `BANK ${bank}`), bankTable,
-    h('h3', {}, `BANK ${bank}: FX A-D`), slots,
-    h('h3', {}, `BANK ${bank} FX ${slot}: ${pretty(tname)}`),
-    h('table', {},
-      row('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
-      row('INSERT', choice(`${base}|D`, INSERT[ctx])),
-      (FX_PARAMS[tname] ?? []).map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p, tname))),
-    seq,
+    h('div', { class: 'cols' },
+      h('div', { class: 'col' },
+        h('h3', {}, `BANK ${bank}`), bankTable,
+        h('h3', {}, `BANK ${bank}: FX A-D`), slots),
+      h('div', { class: 'col' },
+        h('h3', {}, `FX ${slot}: ${pretty(tname)}`),
+        h('table', { class: 'params' },
+          row('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
+          row('INSERT', choice(`${base}|D`, INSERT[ctx])),
+          (FX_PARAMS[tname] ?? []).map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p, tname)))),
+      seq ?? h('div', { class: 'col' })),
   ];
 }
 
@@ -296,9 +304,10 @@ function memoryView() {
 function list() {
   return h('nav', {}, [...S.mems.keys()].map(no => {
     const n = nameOf(no).trimEnd();
+    const unused = n === `Memory${String(no).padStart(2, '0')}`;
     return h('div', {},
       h('button', {
-        class: no === S.sel ? 'sel' : '',
+        class: no === S.sel ? 'sel' : unused ? 'unused' : '',
         onclick: () => { S.sel = no; S.bank = { ifx: null, tfx: null }; render(); },
       }, `${String(no).padStart(2, '0')} ${n}${S.edits.has(no) ? ' *' : ''}`));
   }));
