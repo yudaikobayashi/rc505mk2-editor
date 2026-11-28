@@ -23,13 +23,13 @@ const pretty = n => n.replace(/_V505V2$/, ' 1').replace(/_/g, ' ');
 // ---------------------------------------------------------------- values
 const mem = () => S.mems.get(S.sel);
 function orig(no, key) {
-  return S.mems.get(no)?.cur.doc.fields.get(key)?.value;
+  return S.mems.get(no)?.cur.doc?.fields.get(key)?.value;
 }
 function val(key, no = S.sel) {
   const e = S.edits.get(no);
   return e && e.has(key) ? e.get(key) : orig(no, key);
 }
-const has = key => mem()?.cur.doc.fields.has(key);
+const has = key => !!mem()?.cur.doc?.fields.has(key);
 function put(key, v, no = S.sel) {
   if (!S.edits.has(no)) S.edits.set(no, new Map());
   const e = S.edits.get(no);
@@ -43,20 +43,59 @@ function set(key, v, no = S.sel) {
 const changed = key => S.edits.get(S.sel)?.has(key);
 
 // ---------------------------------------------------------------- files
+// Opening reads only the head (name) and the tail (count) of each file, so
+// the list appears at once. A memory is read in full when it is selected.
+const ascii = buf => bytesToText(new Uint8Array(buf));
+
+function headName(text) {
+  const m = /<NAME>([\s\S]*?)<\/NAME>/.exec(text);
+  return m ? String.fromCharCode(...[...m[1].matchAll(/>(\d+)</g)].map(x => Number(x[1]))) : '';
+}
+
+async function readCopy(dir, n) {
+  let file;
+  try {
+    file = await (await dir.getFileHandle(n)).getFile();
+  } catch (e) {
+    if (e.name === 'NotFoundError') return null;
+    throw new Error(`${n}: ${e.message}`);
+  }
+  const tail = ascii(await file.slice(Math.max(0, file.size - 64)).arrayBuffer());
+  const c = /<count>([0-9A-Fa-f]+)<\/count>\s*$/.exec(tail);
+  if (!c) throw new Error(`${n}: no <count>`);
+  const head = ascii(await file.slice(0, 2048).arrayBuffer());
+  return { name: n, file, count: parseInt(c[1], 16), title: headName(head) };
+}
+
+function pickByCount(a, b) {
+  if (!a || !b) return { cur: a || b, other: null };
+  return b.count > a.count ? { cur: b, other: a } : { cur: a, other: b };
+}
+
 async function readPair(dir, no) {
   const base = `MEMORY${String(no).padStart(3, '0')}`;
-  const load = async n => {
-    try {
-      const f = await (await dir.getFileHandle(n)).getFile();
-      const text = bytesToText(new Uint8Array(await f.arrayBuffer()));
-      return { name: n, text, doc: parse(text) };
-    } catch (e) {
-      if (e.name === 'NotFoundError') return null;
-      throw new Error(`${n}: ${e.message}`);
-    }
-  };
-  const p = pickCurrent(await load(base + 'A.RC0'), await load(base + 'B.RC0'));
+  const p = pickByCount(await readCopy(dir, base + 'A.RC0'), await readCopy(dir, base + 'B.RC0'));
   return p.cur ? p : null;
+}
+
+// Reads the current copy of a memory in full (once).
+async function ensure(no) {
+  const p = S.mems.get(no);
+  if (!p || p.cur.doc) return;
+  p.cur.text = ascii(await p.cur.file.arrayBuffer());
+  p.cur.doc = parse(p.cur.text);
+}
+
+async function select(no) {
+  S.sel = no;
+  S.bank = { ifx: null, tfx: null };
+  render();
+  try {
+    await ensure(no);
+  } catch (e) {
+    S.msg = `Cannot read memory ${no}: ${e.message}`;
+  }
+  if (S.sel === no) render();
 }
 
 async function openFolder() {
@@ -67,24 +106,37 @@ async function openFolder() {
     return;
   }
   try { dir = await dir.getDirectoryHandle('DATA'); } catch { /* picked DATA itself */ }
-  if (!dir.name.toUpperCase().includes('DATA') && !(await hasMemory(dir))) {
-    S.msg = 'Pick the ROLAND or DATA folder.';
+  if (!(await hasMemory(dir))) {
+    S.msg = 'No memory files here. Pick the ROLAND or DATA folder.';
     return render();
   }
   S.dir = dir;
   S.mems.clear();
   S.edits.clear();
-  S.msg = 'Loading...';
-  render();
-  const pairs = await Promise.all(Array.from({ length: 99 }, (_, i) => readPair(dir, i + 1)));
-  pairs.forEach((p, i) => p && S.mems.set(i + 1, p));
-  S.msg = '';
+  S.loading = true;
+  let done = 0;
+  const progress = () => { S.msg = `Loading ${done} / 99`; render(); };
+  progress();
+  try {
+    const pairs = await Promise.all(Array.from({ length: 99 }, async (_, i) => {
+      const p = await readPair(dir, i + 1);
+      done++;
+      if (done % 10 === 0) progress();
+      return p;
+    }));
+    pairs.forEach((p, i) => p && S.mems.set(i + 1, p));
+    S.msg = '';
+  } catch (e) {
+    S.msg = `Cannot read the folder: ${e.message}`;
+  }
+  S.loading = false;
   if (!S.mems.has(S.sel)) S.sel = [...S.mems.keys()][0] ?? 1;
-  render();
+  await select(S.sel);
 }
 
 // Read-only preview: ?demo=<path of a DATA folder under this server>
 async function openDemo(base) {
+  S.loading = true;
   S.msg = 'Loading...';
   render();
   const pairs = await Promise.all(Array.from({ length: 99 }, async (_, i) => {
@@ -92,12 +144,14 @@ async function openDemo(base) {
       const n = `MEMORY${String(i + 1).padStart(3, '0')}${c}.RC0`;
       const r = await fetch(`${base}/${n}`);
       if (!r.ok) return null;
-      const text = bytesToText(new Uint8Array(await r.arrayBuffer()));
-      return { name: n, text, doc: parse(text) };
+      const text = ascii(await r.arrayBuffer());
+      const doc = parse(text);
+      return { name: n, text, doc, count: doc.count, title: headName(text) };
     }));
-    return pickCurrent(...files);
+    return pickByCount(...files);
   }));
   pairs.forEach((p, i) => p.cur && S.mems.set(i + 1, p));
+  S.loading = false;
   S.msg = 'Preview (read-only)';
   S.demo = true;
   render();
@@ -114,7 +168,7 @@ function partnerName(name) {
 function plan() {
   return [...S.edits.entries()].map(([no, e]) => {
     const p = S.mems.get(no);
-    const count = Math.max(p.cur.doc.count, p.other?.doc.count ?? 0) + 1;
+    const count = Math.max(p.cur.count, p.other?.count ?? 0) + 1;
     return { no, e, p, count, target: p.other ? p.other.name : partnerName(p.cur.name) };
   });
 }
@@ -130,6 +184,7 @@ async function save() {
       await w.close();
       S.mems.set(no, await readPair(S.dir, no));
       S.edits.delete(no);
+      await ensure(no);
       done.push(target);
     }
     S.msg = `Saved: ${done.join(", ")}`;
@@ -278,6 +333,9 @@ function fxView(ctx) {
 }
 
 function nameOf(no) {
+  const p = S.mems.get(no);
+  if (!p) return '';
+  if (!p.cur.doc) return p.cur.title; // not read in full yet
   return Array.from('ABCDEFGHIJKL', t => String.fromCharCode(val(`mem/NAME|${t}`, no) ?? 32)).join('');
 }
 
@@ -316,7 +374,7 @@ function list() {
     const unused = n === `Memory${String(no).padStart(2, '0')}`;
     return h('button', {
       class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
-      onclick: () => { S.sel = no; S.bank = { ifx: null, tfx: null }; render(); },
+      onclick: () => select(no),
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
     S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null);
   }));
@@ -337,18 +395,20 @@ function render() {
   const n = S.edits.size;
   const header = h('header', {},
     h('div', { class: 'brand' }, 'RC-505mkII Editor'),
-    h('button', { onclick: openFolder }, S.dir ? `Folder: ${S.dir.name}` : 'Open folder'),
+    h('button', { onclick: openFolder, disabled: !!S.loading }, S.loading ? 'Loading...' : S.dir ? `Folder: ${S.dir.name}` : 'Open folder'),
     h('span', { class: 'msg' }, S.msg),
     h('button', { disabled: !n, onclick: () => { S.edits.clear(); render(); } }, 'Revert'),
     h('button', { class: 'primary', disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } },
       n ? `Save (${n})` : 'Save'));
   if (!S.mems.size) {
-    app.replaceChildren(header, h('div', { class: 'empty' }, 'Open the ROLAND folder of the RC-505mkII.'));
+    app.replaceChildren(header, h('div', { class: 'empty' }, S.loading ? S.msg : 'Open the ROLAND folder of the RC-505mkII.'));
     return;
   }
   const tabs = h('div', { class: 'tabs' }, [['ifx', 'Input FX'], ['tfx', 'Track FX'], ['mem', 'Memory']].map(([k, l]) =>
     h('button', { class: S.tab === k ? 'sel' : '', onclick: () => { S.tab = k; render(); } }, l)));
-  const body = !mem() ? h('p', {}, 'No such memory.') : S.tab === 'mem' ? memoryView() : fxView(S.tab);
+  const body = !mem() ? h('p', {}, 'No such memory.')
+    : !mem().cur.doc ? h('p', { class: 'loading' }, 'Loading...')
+    : S.tab === 'mem' ? memoryView() : fxView(S.tab);
   // keep the scroll positions across a re-render
   const navTop = app.querySelector('nav')?.scrollTop ?? 0;
   const mainTop = app.querySelector('main')?.scrollTop ?? 0;

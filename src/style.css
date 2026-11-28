@@ -127,3 +127,4 @@ header button:not(.primary):first-of-type { width: 200px; overflow: hidden; text
 
 /* FX on/off: like the unit's [A]-[D] (lit red = on, unlit = off) */
 button.onoff.on, button.onoff.on:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.loading { color: var(--sub); font-size: 15px; padding: 40px 0; }
