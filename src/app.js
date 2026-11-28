@@ -157,6 +157,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
+
 // ---------------------------------------------------------------- controls (plain HTML only)
 const mark = key => (changed(key) ? 'chg' : '');
 
@@ -183,26 +184,30 @@ function choice(key, labels) {
 function slider(key, e) {
   const v = val(key);
   const min = Math.min(e.min, v), max = Math.max(e.max, v);
-  const out = h('span', { class: 'val' }, e.show(v));
-  return h('span', { class: 'slider' },
+  const out = h('output', {}, e.show(v));
+  return h('div', { class: `slider ${mark(key)}` },
     h('input', {
-      type: 'range', min, max, step: 1, value: v, class: mark(key),
+      type: 'range', min, max, step: 1, value: v,
       oninput: ev => { out.textContent = e.show(Number(ev.target.value)); },
       onchange: ev => set(key, Number(ev.target.value)),
     }),
-    out,
-    e.guess ? h('span', { class: 'muted', title: 'Range or display not confirmed' }, ' (?)') : '');
+    out);
 }
 
-function row(label, ctl) {
-  return h('tr', {}, h('th', {}, label), h('td', {}, ctl));
+function field(label, ctl, opts = {}) {
+  return h('div', { class: `field${opts.off ? ' off' : ''}` },
+    h('label', {}, label, opts.guess ? h('sup', { title: 'Range or display not confirmed' }, '?') : null),
+    ctl);
 }
 
-function paramRow(key, p, fxName) {
+function paramField(key, p, fxName, opts = {}) {
   if (!has(key)) return null;
   const e = enc(p, fxName);
-  return row(p.name, e.labels && e.labels.length <= 12 ? choice(key, e.labels) : slider(key, e));
+  const ctl = e.labels && e.labels.length <= 12 ? choice(key, e.labels) : slider(key, e);
+  return field(p.name, ctl, { ...opts, guess: e.guess });
 }
+
+const panel = (title, ...body) => h('section', { class: 'panel' }, h('h3', {}, title), ...body);
 
 // ---------------------------------------------------------------- views
 function fxView(ctx) {
@@ -210,62 +215,59 @@ function fxView(ctx) {
   const bank = S.bank[ctx] ?? BANKS[start] ?? 'A';
   const slot = S.slot[ctx];
 
-  const bankBar = h('div', { class: 'bar' }, BANKS.map((b, i) =>
+  const bankBar = h('div', { class: 'seg' }, BANKS.map((b, i) =>
     h('button', {
-      class: b === bank ? 'sel' : '',
+      class: `${b === bank ? 'sel' : ''}${val(`${ctx}/${b}|A`) ? '' : ' dim'}`,
       onclick: () => { S.bank[ctx] = b; render(); },
-    }, `BANK ${b}${i === start ? ' (LOAD)' : ''}`)));
+    }, `Bank ${b}`, i === start ? h('small', {}, 'LOAD') : null)));
 
-  const bankTable = h('table', {},
-    row('SW', check(`${ctx}/${bank}|A`)),
-    row('MODE', choice(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI'])),
-    row('FX TARGET', choice(`${ctx}/${bank}|C`, BANKS)),
-    row('LOAD BANK', BANKS.indexOf(bank) === start ? 'Yes'
-      : h('button', { onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, 'Make this the load bank')));
+  const bankPanel = panel(`Bank ${bank}`,
+    field('SW', check(`${ctx}/${bank}|A`)),
+    field('MODE', choice(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI'])),
+    field('FX TARGET', choice(`${ctx}/${bank}|C`, BANKS)),
+    field('LOAD BANK', BANKS.indexOf(bank) === start ? h('span', {}, 'Yes')
+      : h('button', { class: 'small', onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, 'Set')));
 
   const types = FX_TYPES[ctx].map(([i, n]) => [i, pretty(n)]);
-  const slots = h('table', { class: 'slots' },
-    h('tr', {}, h('th', {}, 'FX'), h('th', {}, 'SW'), h('th', {}, 'TYPE')),
-    BANKS.map(s => {
+  const slotsPanel = panel('FX',
+    h('div', { class: 'slots' }, BANKS.map(s => {
       const base = `${ctx}/${bank}${s}`;
       const t = val(`${base}|C`);
-      return h('tr', { class: s === slot ? 'sel' : '', onclick: () => { S.slot[ctx] = s; render(); } },
-        h('td', {}, h('button', { onclick: () => { S.slot[ctx] = s; render(); } }, s)),
-        h('td', {}, check(`${base}|A`)),
-        h('td', {}, h('select', {
+      const pick = () => { S.slot[ctx] = s; render(); };
+      return h('div', { class: `slot${s === slot ? ' sel' : ''}${val(`${base}|A`) ? ' on' : ''}`, onclick: pick },
+        h('button', { class: 'letter', onclick: pick }, s),
+        check(`${base}|A`),
+        h('select', {
           class: mark(`${base}|C`),
           onclick: e => e.stopPropagation(),
           onchange: e => set(`${base}|C`, Number(e.target.value)),
-        }, types.map(([i, n]) => h('option', { value: i, selected: i === t }, n)))));
-    }));
+        }, types.map(([i, n]) => h('option', { value: i, selected: i === t }, n))));
+    })));
 
   const base = `${ctx}/${bank}${slot}`;
   const tname = typeName(ctx, val(`${base}|C`));
+  const fxPanel = panel(`FX ${slot} · ${pretty(tname)}`,
+    field('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
+    field('INSERT', choice(`${base}|D`, INSERT[ctx])),
+    h('hr'),
+    (FX_PARAMS[tname] ?? []).map(p => paramField(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p, tname)));
+
   const seqKey = `${ctx}/${bank}${slot}_${tname}_SEQ`;
-  const seq = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`)
-    ? h('div', { class: 'col' }, h('h3', {}, `FX ${slot} SEQUENCER`),
-      h('table', { class: 'params' }, FX_PARAMS[`${tname}_SEQ`].map(p => {
-        const r = paramRow(`${seqKey}|${p.tag}`, p, `${tname}_SEQ`);
-        // steps past SEQ MAX are not played
-        const step = /^STEP (\d+)$/.exec(p.name);
-        if (r && step && Number(step[1]) > val(`${seqKey}|F`) + 1) r.className = 'unused';
-        return r;
-      })))
+  const seqPanel = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`)
+    ? panel(`FX ${slot} · Sequencer`, FX_PARAMS[`${tname}_SEQ`].map(p => {
+      // steps past SEQ MAX are not played
+      const step = /^STEP (\d+)$/.exec(p.name);
+      return paramField(`${seqKey}|${p.tag}`, p, `${tname}_SEQ`,
+        { off: step && Number(step[1]) > val(`${seqKey}|F`) + 1 });
+    }))
     : null;
 
   return [
     bankBar,
-    h('div', { class: 'cols' },
-      h('div', { class: 'col' },
-        h('h3', {}, `BANK ${bank}`), bankTable,
-        h('h3', {}, `BANK ${bank}: FX A-D`), slots),
-      h('div', { class: 'col' },
-        h('h3', {}, `FX ${slot}: ${pretty(tname)}`),
-        h('table', { class: 'params' },
-          row('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
-          row('INSERT', choice(`${base}|D`, INSERT[ctx])),
-          (FX_PARAMS[tname] ?? []).map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p, tname)))),
-      seq ?? h('div', { class: 'col' })),
+    h('div', { class: `grid${seqPanel ? '' : ' noseq'}` },
+      h('div', { class: 'stack' }, slotsPanel, bankPanel),
+      fxPanel,
+      seqPanel),
   ];
 }
 
@@ -276,7 +278,7 @@ function nameOf(no) {
 function memoryView() {
   const nameChanged = [...'ABCDEFGHIJKL'].some(t => changed(`mem/NAME|${t}`));
   const nameIn = h('input', {
-    value: nameOf(S.sel).trimEnd(), maxLength: 12, size: 14, class: nameChanged ? 'chg' : '',
+    type: 'text', value: nameOf(S.sel).trimEnd(), maxLength: 12, class: nameChanged ? 'chg' : '',
     onchange: e => {
       const s = e.target.value.replace(/[^\x20-\x7e]/g, '').padEnd(12, ' ').slice(0, 12);
       [...'ABCDEFGHIJKL'].forEach((t, i) => put(`mem/NAME|${t}`, s.charCodeAt(i)));
@@ -295,46 +297,50 @@ function memoryView() {
     },
   });
   const recorded = [1, 2, 3, 4, 5].some(t => val(`mem/TRACK${t}|W`));
-  return h('table', {},
-    row('NAME', nameIn),
-    row('TEMPO', [tempoIn, recorded ? h('span', { class: 'muted' }, ' Has recorded phrases') : '']),
-    [1, 2, 3, 4, 5].map(t => row(`TRACK${t} FX`, check(`mem/TRACK${t}|H`))));
+  return h('div', { class: 'grid noseq' },
+    panel('Memory',
+      field('NAME', nameIn),
+      field('TEMPO', h('div', {}, tempoIn, recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null))),
+    panel('Track FX', [1, 2, 3, 4, 5].map(t => field(`TRACK ${t}`, check(`mem/TRACK${t}|H`)))));
 }
 
 function list() {
   return h('nav', {}, [...S.mems.keys()].map(no => {
     const n = nameOf(no).trimEnd();
     const unused = n === `Memory${String(no).padStart(2, '0')}`;
-    return h('div', {},
-      h('button', {
-        class: no === S.sel ? 'sel' : unused ? 'unused' : '',
-        onclick: () => { S.sel = no; S.bank = { ifx: null, tfx: null }; render(); },
-      }, `${String(no).padStart(2, '0')} ${n}${S.edits.has(no) ? ' *' : ''}`));
+    return h('button', {
+      class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
+      onclick: () => { S.sel = no; S.bank = { ifx: null, tfx: null }; render(); },
+    }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
+    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null);
   }));
 }
 
 function confirmPanel() {
   return h('div', { class: 'confirm' },
-    h('p', {}, 'Write these files:'),
+    h('strong', {}, 'Write these files?'),
     h('ul', {}, plan().map(x => h('li', {},
-      `${String(x.no).padStart(2, '0')} ${nameOf(x.no).trimEnd()} -> ${x.target} (${x.e.size} values, count ${x.count.toString(16).toUpperCase().padStart(4, '0')})`))),
-    h('button', { onclick: save }, 'Write'), ' ',
-    h('button', { onclick: () => { S.confirm = false; render(); } }, 'Cancel'));
+      `${String(x.no).padStart(2, '0')} ${nameOf(x.no).trimEnd()} → ${x.target} (${x.e.size} values, count ${x.count.toString(16).toUpperCase().padStart(4, '0')})`))),
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: save }, 'Write'),
+      h('button', { onclick: () => { S.confirm = false; render(); } }, 'Cancel')));
 }
 
 function render() {
   const app = document.getElementById('app');
   const n = S.edits.size;
   const header = h('header', {},
-    h('button', { onclick: openFolder }, S.dir ? `Folder: ${S.dir.name}` : 'Open folder'), ' ',
-    h('button', { disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } }, `Save (${n})`), ' ',
-    h('button', { disabled: !n, onclick: () => { S.edits.clear(); render(); } }, 'Revert'), ' ',
-    h('span', { class: 'muted' }, S.msg));
+    h('div', { class: 'brand' }, 'RC-505mkII Editor'),
+    h('button', { onclick: openFolder }, S.dir ? `Folder: ${S.dir.name}` : 'Open folder'),
+    h('span', { class: 'msg' }, S.msg),
+    h('button', { disabled: !n, onclick: () => { S.edits.clear(); render(); } }, 'Revert'),
+    h('button', { class: 'primary', disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } },
+      n ? `Save ${n} ${n > 1 ? 'memories' : 'memory'}` : 'Save'));
   if (!S.mems.size) {
-    app.replaceChildren(header, h('p', {}, 'Open the ROLAND folder of the RC-505mkII.'));
+    app.replaceChildren(header, h('div', { class: 'empty' }, 'Open the ROLAND folder of the RC-505mkII.'));
     return;
   }
-  const tabs = h('div', { class: 'bar tabs' }, [['ifx', 'INPUT FX'], ['tfx', 'TRACK FX'], ['mem', 'MEMORY']].map(([k, l]) =>
+  const tabs = h('div', { class: 'tabs' }, [['ifx', 'Input FX'], ['tfx', 'Track FX'], ['mem', 'Memory']].map(([k, l]) =>
     h('button', { class: S.tab === k ? 'sel' : '', onclick: () => { S.tab = k; render(); } }, l)));
   const body = !mem() ? h('p', {}, 'No such memory.') : S.tab === 'mem' ? memoryView() : fxView(S.tab);
   // keep the scroll positions across a re-render
@@ -343,7 +349,9 @@ function render() {
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
-      h('h2', {}, `MEMORY ${String(S.sel).padStart(2, '0')}: ${nameOf(S.sel).trimEnd()}`),
+      h('div', { class: 'title' },
+        h('span', { class: 'num' }, String(S.sel).padStart(2, '0')),
+        h('h2', {}, nameOf(S.sel).trimEnd())),
       tabs, body)));
   app.querySelector('nav').scrollTop = navTop;
   app.querySelector('main').scrollTop = mainTop;
