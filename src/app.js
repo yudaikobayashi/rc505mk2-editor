@@ -1,6 +1,3 @@
-import { parse, write, bytesToText, textToBytes, pickCurrent } from './rc0.js';
-import { FX_TYPES, FX_PARAMS } from './fxdefs.js';
-import { enc } from './enc.js';
 
 // ---------------------------------------------------------------- state
 const S = {

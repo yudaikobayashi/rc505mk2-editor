@@ -4,16 +4,13 @@ Edit the settings files of a BOSS RC-505mkII (ROLAND/DATA/MEMORY*.RC0) in the br
 
 ## Use
 
-```sh
-python tools/serve.py 8002
-```
-
-1. Open http://localhost:8002/ in Chrome.
+1. Open index.html in Chrome (double-click it, or file:///.../index.html). No server is needed.
 2. Stop the unit and connect it with MENU > USB > STORAGE.
 3. Click "Open folder" and pick the ROLAND (or DATA) folder of the unit.
 4. Edit, then "Save". Each changed memory is written over its older copy (A/B) with count + 1.
 
-Read-only preview: `http://localhost:8002/?demo=/local/backup-20260128/DATA`
+Read-only preview of a backup (needs the local server, because a file page cannot fetch files):
+`python tools/serve.py 8002`, then `http://localhost:8002/?demo=/local/backup-20260128/DATA`
 
 ## File format (observed; Roland does not document it)
 

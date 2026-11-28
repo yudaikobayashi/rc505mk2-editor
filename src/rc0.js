@@ -9,7 +9,7 @@
 const TAG = /<(\/?)([^<>\s\/?!]+)[^<>]*>/g;
 
 // text: the file as a latin1 string (one char per byte).
-export function parse(text) {
+function parse(text) {
   const fields = new Map(); // "path|tag" -> { start, end, value }
   const stack = [];
   let count = null;
@@ -43,7 +43,7 @@ export function parse(text) {
 }
 
 // Returns new text with the edits ("path|tag" -> number) and the count applied.
-export function write(text, doc, edits, newCount) {
+function write(text, doc, edits, newCount) {
   const list = [];
   for (const [key, value] of edits) {
     const f = doc.fields.get(key);
@@ -59,14 +59,14 @@ export function write(text, doc, edits, newCount) {
   return out;
 }
 
-export const bytesToText = bytes => {
+const bytesToText = bytes => {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000)
     s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return s;
 };
 
-export const textToBytes = text => {
+const textToBytes = text => {
   const b = new Uint8Array(text.length);
   for (let i = 0; i < text.length; i++) b[i] = text.charCodeAt(i);
   return b;
@@ -74,7 +74,7 @@ export const textToBytes = text => {
 
 // The unit keeps two copies (A/B) of each memory. The one with the higher
 // count is current; the next save goes over the other one with count + 1.
-export function pickCurrent(a, b) {
+function pickCurrent(a, b) {
   if (!a || !b) return { cur: a || b, other: null };
   return b.doc.count > a.doc.count ? { cur: b, other: a } : { cur: a, other: b };
 }

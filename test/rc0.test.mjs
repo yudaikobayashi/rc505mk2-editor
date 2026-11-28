@@ -2,7 +2,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { parse, write, bytesToText, textToBytes, pickCurrent } from '../src/rc0.js';
+import vm from 'node:vm';
+// src/rc0.js is a classic script (no exports); run it and take its functions.
+const ctx = vm.createContext({});
+vm.runInContext(fs.readFileSync(new URL('../src/rc0.js', import.meta.url), 'utf8')
+  + ';this.api = { parse, write, bytesToText, textToBytes, pickCurrent };', ctx);
+const { parse, write, bytesToText, textToBytes, pickCurrent } = ctx.api;
+
 
 const dir = process.argv[2];
 const load = n => {
