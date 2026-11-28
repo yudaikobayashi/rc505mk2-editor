@@ -161,12 +161,14 @@ function h(tag, attrs = {}, ...kids) {
 // ---------------------------------------------------------------- controls (plain HTML only)
 const mark = key => (changed(key) ? 'chg' : '');
 
+// ON/OFF: a plain button that says its state, fixed width, filled when ON.
 function check(key) {
-  return h('input', {
-    type: 'checkbox', checked: !!val(key), class: mark(key),
-    onclick: e => e.stopPropagation(),
-    onchange: e => set(key, e.target.checked ? 1 : 0),
-  });
+  const on = !!val(key);
+  return h('button', {
+    class: `onoff${on ? ' on' : ''} ${mark(key)}`,
+    'aria-pressed': on ? 'true' : 'false',
+    onclick: e => { e.stopPropagation(); set(key, on ? 0 : 1); },
+  }, on ? 'ON' : 'OFF');
 }
 
 function choice(key, labels) {
@@ -203,7 +205,8 @@ function field(label, ctl, opts = {}) {
 function paramField(key, p, fxName, opts = {}) {
   if (!has(key)) return null;
   const e = enc(p, fxName);
-  const ctl = e.labels && e.labels.length <= 12 ? choice(key, e.labels) : slider(key, e);
+  const onOff = e.labels && e.labels.length === 2 && e.labels[0] === 'OFF' && e.labels[1] === 'ON';
+  const ctl = onOff ? check(key) : e.labels && e.labels.length <= 12 ? choice(key, e.labels) : slider(key, e);
   return field(p.name, ctl, { ...opts, guess: e.guess });
 }
 
@@ -219,7 +222,7 @@ function fxView(ctx) {
     h('button', {
       class: `${b === bank ? 'sel' : ''}${val(`${ctx}/${b}|A`) ? '' : ' dim'}`,
       onclick: () => { S.bank[ctx] = b; render(); },
-    }, `Bank ${b}`, i === start ? h('small', {}, 'LOAD') : null)));
+    }, `Bank ${b}`, h('small', { class: i === start ? '' : 'hide' }, 'LOAD'))));
 
   const bankPanel = panel(`Bank ${bank}`,
     field('SW', check(`${ctx}/${bank}|A`)),
@@ -335,7 +338,7 @@ function render() {
     h('span', { class: 'msg' }, S.msg),
     h('button', { disabled: !n, onclick: () => { S.edits.clear(); render(); } }, 'Revert'),
     h('button', { class: 'primary', disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } },
-      n ? `Save ${n} ${n > 1 ? 'memories' : 'memory'}` : 'Save'));
+      n ? `Save (${n})` : 'Save'));
   if (!S.mems.size) {
     app.replaceChildren(header, h('div', { class: 'empty' }, 'Open the ROLAND folder of the RC-505mkII.'));
     return;
