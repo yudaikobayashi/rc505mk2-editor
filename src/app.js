@@ -71,13 +71,13 @@ async function openFolder() {
   }
   try { dir = await dir.getDirectoryHandle('DATA'); } catch { /* picked DATA itself */ }
   if (!dir.name.toUpperCase().includes('DATA') && !(await hasMemory(dir))) {
-    S.msg = 'ROLAND か DATA フォルダーを選んでください';
+    S.msg = 'Pick the ROLAND or DATA folder.';
     return render();
   }
   S.dir = dir;
   S.mems.clear();
   S.edits.clear();
-  S.msg = '読み込み中…';
+  S.msg = 'Loading...';
   render();
   for (let no = 1; no <= 99; no++) {
     const p = await readPair(dir, no);
@@ -90,7 +90,7 @@ async function openFolder() {
 
 // Read-only preview: ?demo=<path of a DATA folder under this server>
 async function openDemo(base) {
-  S.msg = '読み込み中…';
+  S.msg = 'Loading...';
   render();
   for (let no = 1; no <= 99; no++) {
     const files = await Promise.all(['A', 'B'].map(async c => {
@@ -103,7 +103,7 @@ async function openDemo(base) {
     const p = pickCurrent(...files);
     if (p.cur) S.mems.set(no, p);
   }
-  S.msg = '確認用（読み取り専用）';
+  S.msg = 'Preview (read-only)';
   S.demo = true;
   render();
 }
@@ -137,9 +137,9 @@ async function save() {
       S.edits.delete(no);
       done.push(target);
     }
-    S.msg = `保存しました: ${done.join(', ')}`;
+    S.msg = `Saved: ${done.join(", ")}`;
   } catch (err) {
-    S.msg = `保存に失敗: ${err.message}（保存済み: ${done.join(', ') || 'なし'}）`;
+    S.msg = `Save failed: ${err.message} (saved: ${done.join(", ") || "none"})`;
   }
   S.confirm = false;
   render();
@@ -159,50 +159,54 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
-function toggle(key, labels = ['OFF', 'ON']) {
-  const v = val(key);
-  return h('button', {
-    class: `tog${v ? ' on' : ''}${changed(key) ? ' chg' : ''}`,
-    onclick: e => { e.stopPropagation(); set(key, v ? 0 : 1); },
-  }, labels[v] ?? v);
+// ---------------------------------------------------------------- controls (plain HTML only)
+const mark = key => (changed(key) ? 'chg' : '');
+
+function check(key) {
+  return h('input', {
+    type: 'checkbox', checked: !!val(key), class: mark(key),
+    onclick: e => e.stopPropagation(),
+    onchange: e => set(key, e.target.checked ? 1 : 0),
+  });
 }
 
-function choice(key, labels, cls = '') {
+function choice(key, labels) {
   const v = val(key);
   const opts = labels.map((l, i) => h('option', { value: i, selected: i === v }, l));
   if (v >= labels.length) opts.push(h('option', { value: v, selected: true }, `?${v}`));
   return h('select', {
-    class: `${cls}${changed(key) ? ' chg' : ''}`,
+    class: mark(key),
     onclick: e => e.stopPropagation(),
     onchange: e => set(key, Number(e.target.value)),
   }, opts);
 }
 
-function segmented(key, labels) {
+// Offset encodings (e.g. -20..+20 stored as 0..40) are typed in shown units.
+function number(key, e) {
   const v = val(key);
-  return h('div', { class: `seg${changed(key) ? ' chg' : ''}` },
-    labels.map((l, i) => h('button', { class: i === v ? 'on' : '', onclick: () => set(key, i) }, l)));
+  const k = e.k ?? 0;
+  const max = Math.max(e.max, v);
+  const shown = e.show(v);
+  return h('span', {},
+    h('input', {
+      type: 'number', min: e.min + k, max: max + k, step: 1, value: v + k, class: mark(key),
+      onchange: ev => {
+        const n = Number(ev.target.value) - k;
+        if (Number.isInteger(n) && n >= e.min && n <= max) set(key, n); else render();
+      },
+    }),
+    k === 0 && shown !== String(v) ? ` ${shown}` : '',
+    e.guess ? h('span', { class: 'muted', title: 'Range and display not confirmed' }, ' (?)') : '');
 }
 
-function numberCtl(key, e) {
-  const v = val(key);
-  const max = Math.max(e.max, v);
-  const out = h('span', { class: 'shown' }, e.show(v));
-  const range = h('input', {
-    type: 'range', min: e.min, max, step: 1, value: v,
-    oninput: ev => { out.textContent = e.show(Number(ev.target.value)); },
-    onchange: ev => set(key, Number(ev.target.value)),
-  });
-  return h('div', { class: `num${changed(key) ? ' chg' : ''}` }, range, out,
-    e.guess ? h('span', { class: 'guess', title: '範囲・表示は未確認' }, '?') : null);
+function row(label, ctl) {
+  return h('tr', {}, h('th', {}, label), h('td', {}, ctl));
 }
 
 function paramRow(key, p) {
   if (!has(key)) return null;
   const e = enc(p.enc);
-  return h('div', { class: 'row' },
-    h('label', {}, p.name),
-    e.labels ? choice(key, e.labels) : numberCtl(key, e));
+  return row(p.name, e.labels ? choice(key, e.labels) : number(key, e));
 }
 
 // ---------------------------------------------------------------- views
@@ -211,50 +215,54 @@ function fxView(ctx) {
   const bank = S.bank[ctx] ?? BANKS[start] ?? 'A';
   const slot = S.slot[ctx];
 
-  const bankTabs = h('div', { class: 'banks' }, BANKS.map((b, i) =>
+  const bankBar = h('p', {}, 'Bank: ', BANKS.map((b, i) =>
     h('button', {
-      class: `bank${b === bank ? ' sel' : ''}${val(`${ctx}/${b}|A`) ? '' : ' off'}`,
+      class: b === bank ? 'sel' : '',
       onclick: () => { S.bank[ctx] = b; render(); },
-    }, `BANK ${b}`, i === start ? h('span', { class: 'start', title: 'メモリーを呼び出したときのバンク' }, '●') : null)));
+    }, b + (i === start ? ' *' : ''))),
+    h('span', { class: 'muted' }, '  * = bank at memory load'));
 
-  const bankRow = h('div', { class: 'bankrow' },
-    h('span', {}, 'SW'), toggle(`${ctx}/${bank}|A`),
-    h('span', {}, 'MODE'), segmented(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI']),
-    h('span', {}, 'FX TARGET'), segmented(`${ctx}/${bank}|C`, BANKS),
-    BANKS.indexOf(bank) === start ? h('span', { class: 'muted' }, '呼び出し時のバンク')
-      : h('button', { class: 'link', onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, '呼び出し時のバンクにする'));
+  const bankTable = h('table', {},
+    row('SW', check(`${ctx}/${bank}|A`)),
+    row('MODE', choice(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI'])),
+    row('FX TARGET', choice(`${ctx}/${bank}|C`, BANKS)),
+    row('Load bank', BANKS.indexOf(bank) === start ? 'This bank'
+      : h('button', { onclick: () => set(`${ctx}/SETUP|A`, BANKS.indexOf(bank)) }, 'Use this bank at load')));
 
   const types = FX_TYPES[ctx].map(([i, n]) => [i, pretty(n)]);
-  const cards = h('div', { class: 'cards' }, BANKS.map(s => {
-    const base = `${ctx}/${bank}${s}`;
-    const t = val(`${base}|C`);
-    const typeSel = h('select', {
-      class: changed(`${base}|C`) ? 'chg' : '',
-      onclick: e => e.stopPropagation(),
-      onchange: e => set(`${base}|C`, Number(e.target.value)),
-    }, types.map(([i, n]) => h('option', { value: i, selected: i === t }, n)));
-    return h('div', {
-      class: `card${s === slot ? ' sel' : ''}${val(`${base}|A`) ? ' on' : ''}`,
-      onclick: () => { S.slot[ctx] = s; render(); },
-    }, h('div', { class: 'cardtop' }, h('b', {}, s), toggle(`${base}|A`)), typeSel);
-  }));
+  const slots = h('table', { class: 'slots' },
+    h('tr', {}, h('th', {}, 'FX'), h('th', {}, 'SW'), h('th', {}, 'TYPE')),
+    BANKS.map(s => {
+      const base = `${ctx}/${bank}${s}`;
+      const t = val(`${base}|C`);
+      return h('tr', { class: s === slot ? 'sel' : '', onclick: () => { S.slot[ctx] = s; render(); } },
+        h('td', {}, h('button', { onclick: () => { S.slot[ctx] = s; render(); } }, s)),
+        h('td', {}, check(`${base}|A`)),
+        h('td', {}, h('select', {
+          class: mark(`${base}|C`),
+          onclick: e => e.stopPropagation(),
+          onchange: e => set(`${base}|C`, Number(e.target.value)),
+        }, types.map(([i, n]) => h('option', { value: i, selected: i === t }, n)))));
+    }));
 
   const base = `${ctx}/${bank}${slot}`;
   const tname = typeName(ctx, val(`${base}|C`));
-  const params = FX_PARAMS[tname] ?? [];
-  const seq = FX_PARAMS[`${tname}_SEQ`] && has(`${ctx}/${bank}${slot}_${tname}_SEQ|A`)
-    ? h('details', {}, h('summary', {}, 'SEQUENCER'),
-      FX_PARAMS[`${tname}_SEQ`].map(p => paramRow(`${ctx}/${bank}${slot}_${tname}_SEQ|${p.tag}`, p)))
+  const seqKey = `${ctx}/${bank}${slot}_${tname}_SEQ`;
+  const seq = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`)
+    ? [h('h4', {}, 'SEQUENCER'), h('table', {}, FX_PARAMS[`${tname}_SEQ`].map(p => paramRow(`${seqKey}|${p.tag}`, p)))]
     : null;
-  const detail = h('div', { class: 'detail' },
-    h('h3', {}, `${bank}-${slot}  ${pretty(tname)}`),
-    h('div', { class: 'row' }, h('label', {}, 'SW MODE'), segmented(`${base}|B`, ['TOGGLE', 'MOMENT'])),
-    h('div', { class: 'row' }, h('label', {}, 'INSERT'), choice(`${base}|D`, INSERT[ctx])),
-    h('hr'),
-    params.map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p)),
-    seq);
 
-  return [bankTabs, bankRow, cards, detail];
+  return [
+    bankBar,
+    h('h3', {}, `Bank ${bank}`), bankTable,
+    h('h3', {}, 'FX A-D'), slots,
+    h('h3', {}, `FX ${slot}: ${pretty(tname)}`),
+    h('table', {},
+      row('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
+      row('INSERT', choice(`${base}|D`, INSERT[ctx])),
+      (FX_PARAMS[tname] ?? []).map(p => paramRow(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p))),
+    seq,
+  ];
 }
 
 function nameOf(no) {
@@ -262,10 +270,9 @@ function nameOf(no) {
 }
 
 function memoryView() {
-  const name = nameOf(S.sel);
+  const nameChanged = [...'ABCDEFGHIJKL'].some(t => changed(`mem/NAME|${t}`));
   const nameIn = h('input', {
-    class: `name${'ABCDEFGHIJKL'.split('').some(t => changed(`mem/NAME|${t}`)) ? ' chg' : ''}`,
-    value: name.trimEnd(), maxLength: 12,
+    value: nameOf(S.sel).trimEnd(), maxLength: 12, size: 14, class: nameChanged ? 'chg' : '',
     onchange: e => {
       const s = e.target.value.replace(/[^\x20-\x7e]/g, '').padEnd(12, ' ').slice(0, 12);
       [...'ABCDEFGHIJKL'].forEach((t, i) => put(`mem/NAME|${t}`, s.charCodeAt(i)));
@@ -274,69 +281,62 @@ function memoryView() {
   });
   const tempo = val('mem/MASTER|A');
   const tempoIn = h('input', {
-    type: 'number', min: 40, max: 300, step: 0.1, value: (tempo / 10).toFixed(1),
-    class: changed('mem/MASTER|A') ? 'chg' : '',
+    type: 'number', min: 40, max: 300, step: 0.1, value: (tempo / 10).toFixed(1), class: mark('mem/MASTER|A'),
     onchange: e => {
       const t = Math.round(Number(e.target.value) * 10);
       if (!(t >= 400 && t <= 3000)) return render();
-      // B = samples per 4/4 measure at 44.1 kHz; matches A in every memory without a recording
+      // B = samples per 4/4 measure at 44.1 kHz; equals this in every memory without a recording
       put('mem/MASTER|B', Math.round(44100 * 240 * 10 / t));
       set('mem/MASTER|A', t);
     },
   });
   const recorded = [1, 2, 3, 4, 5].some(t => val(`mem/TRACK${t}|W`));
-  return [
-    h('div', { class: 'row' }, h('label', {}, 'NAME'), nameIn),
-    h('div', { class: 'row' }, h('label', {}, 'TEMPO'), tempoIn,
-      recorded ? h('span', { class: 'warn' }, '録音のあるメモリーです。テンポの変更は録音に合わないことがあります') : null),
-    h('div', { class: 'row' }, h('label', {}, 'TRACK FX'),
-      h('div', { class: 'tracks' }, [1, 2, 3, 4, 5].map(t => h('span', {}, `${t}`, toggle(`mem/TRACK${t}|H`))))),
-  ];
+  return h('table', {},
+    row('NAME', nameIn),
+    row('TEMPO', [tempoIn, recorded ? h('span', { class: 'muted' }, ' Has recorded phrases') : '']),
+    [1, 2, 3, 4, 5].map(t => row(`TRACK${t} FX`, check(`mem/TRACK${t}|H`))));
 }
 
 function list() {
-  return h('nav', { class: 'list' }, [...S.mems.keys()].map(no => {
+  return h('nav', {}, [...S.mems.keys()].map(no => {
     const n = nameOf(no).trimEnd();
-    const dflt = n === `Memory${String(no).padStart(2, '0')}`;
-    return h('button', {
-      class: `item${no === S.sel ? ' sel' : ''}${dflt ? ' dim' : ''}`,
-      onclick: () => { S.sel = no; S.bank = { ifx: null, tfx: null }; render(); },
-    }, h('span', { class: 'no' }, String(no).padStart(2, '0')), h('span', {}, n),
-    S.edits.has(no) ? h('span', { class: 'dot' }, '●') : null);
+    return h('div', {},
+      h('button', {
+        class: no === S.sel ? 'sel' : '',
+        onclick: () => { S.sel = no; S.bank = { ifx: null, tfx: null }; render(); },
+      }, `${String(no).padStart(2, '0')} ${n}${S.edits.has(no) ? ' *' : ''}`));
   }));
 }
 
 function confirmPanel() {
-  const items = plan();
   return h('div', { class: 'confirm' },
-    h('p', {}, '次のファイルに書き込みます。'),
-    h('ul', {}, items.map(x => h('li', {}, `${String(x.no).padStart(2, '0')} ${nameOf(x.no).trimEnd()} → ${x.target}（${x.e.size}項目）`))),
-    h('button', { class: 'primary', onclick: save }, '書き込む'),
-    h('button', { onclick: () => { S.confirm = false; render(); } }, 'やめる'));
+    h('p', {}, 'Write these files:'),
+    h('ul', {}, plan().map(x => h('li', {},
+      `${String(x.no).padStart(2, '0')} ${nameOf(x.no).trimEnd()} -> ${x.target} (${x.e.size} values, count ${x.count.toString(16).toUpperCase().padStart(4, '0')})`))),
+    h('button', { onclick: save }, 'Write'), ' ',
+    h('button', { onclick: () => { S.confirm = false; render(); } }, 'Cancel'));
 }
 
 function render() {
   const app = document.getElementById('app');
   const n = S.edits.size;
   const header = h('header', {},
-    h('button', { onclick: openFolder }, S.dir ? `📁 ${S.dir.name}` : 'フォルダーを開く'),
-    h('span', { class: 'msg' }, S.msg),
-    n ? h('button', { onclick: () => { S.edits.clear(); render(); } }, '変更を取り消す') : null,
-    h('button', { class: 'primary', disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } }, n ? `保存（${n}）` : '保存'));
+    h('button', { onclick: openFolder }, S.dir ? `Folder: ${S.dir.name}` : 'Open folder'), ' ',
+    h('button', { disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } }, `Save (${n})`), ' ',
+    h('button', { disabled: !n, onclick: () => { S.edits.clear(); render(); } }, 'Revert'), ' ',
+    h('span', { class: 'muted' }, S.msg));
   if (!S.mems.size) {
-    app.replaceChildren(header, h('main', { class: 'empty' }, 'RC-505mkII の ROLAND フォルダーを開いてください'));
+    app.replaceChildren(header, h('p', {}, 'Open the ROLAND folder of the RC-505mkII.'));
     return;
   }
-  const m = mem();
-  const tabs = h('div', { class: 'tabs' }, [['ifx', 'INPUT FX'], ['tfx', 'TRACK FX'], ['mem', 'MEMORY']].map(([k, l]) =>
+  const tabs = h('p', {}, [['ifx', 'INPUT FX'], ['tfx', 'TRACK FX'], ['mem', 'MEMORY']].map(([k, l]) =>
     h('button', { class: S.tab === k ? 'sel' : '', onclick: () => { S.tab = k; render(); } }, l)));
-  const body = !m ? h('p', {}, 'このメモリーはありません')
-    : S.tab === 'mem' ? memoryView() : fxView(S.tab);
+  const body = !mem() ? h('p', {}, 'No such memory.') : S.tab === 'mem' ? memoryView() : fxView(S.tab);
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
-      h('h2', {}, h('span', { class: 'no' }, String(S.sel).padStart(2, '0')), nameOf(S.sel).trimEnd()),
-      tabs, h('section', {}, body))));
+      h('h2', {}, `${String(S.sel).padStart(2, '0')} ${nameOf(S.sel).trimEnd()}`),
+      tabs, body)));
 }
 
 const demo = new URLSearchParams(location.search).get('demo');

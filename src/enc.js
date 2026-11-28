@@ -3,7 +3,7 @@
 import { ENC_LABELS } from './fxdefs.js';
 
 const plain = (min, max, guess = true) => ({ min, max, show: v => String(v), guess });
-const offset = (k, max) => ({ min: 0, max, show: v => String(v + k), guess: false });
+const offset = (k, max, guess = false) => ({ min: 0, max, k, show: v => String(v + k), guess });
 
 const special = {
   reverseNum: plain(0, 100),
@@ -23,9 +23,9 @@ const special = {
   reversePitchBendOct: offset(-3, 7),
   reverseCompThreshold: offset(-30, 30),
   reverseSeqMax: offset(1, 15),
-  reverseDensity: { min: 0, max: 9, show: v => String(v + 1), guess: true },
-  reverseDuty: { min: 0, max: 99, show: v => String(v + 1), guess: true },
-  reverseRadioLoFi: { min: 0, max: 9, show: v => String(v + 1), guess: true },
+  reverseDensity: offset(1, 9, true),
+  reverseDuty: offset(1, 99, true),
+  reverseRadioLoFi: offset(1, 9, true),
   reverseReverbTime: { min: 0, max: 100, show: v => (v / 10).toFixed(1) + 's', guess: true },
   reverseGateTime: { min: 0, max: 100, show: v => (v / 10).toFixed(1) + 's', guess: true },
   reverseInitPhase: { min: 0, max: 24, show: v => `${v * 15}°`, guess: true },
