@@ -1,0 +1,501 @@
+/* Theme: layered over style.css. Layout is not changed here, only how things look.
+   - one font family with a clear size scale
+   - controls are soft grey fills instead of outlined boxes (fewer lines on screen)
+   - warm neutral greys; colour only where it means something (ON red, TARGET pink, bank blue, changed yellow) */
+:root {
+  --bg: #f6f6f4;
+  --panel: #ffffff;
+  --line: #e6e4e0;
+  --line2: #d4d1cb;
+  --fill: #f0efec;        /* control background */
+  --fill-hover: #e7e5e1;
+  --text: #1c1b19;
+  --sub: #5b5852;
+  --faint: #a8a49d;
+  --ui: #2b2926;
+  --on: #e5484d;
+  --target: #fbd3d4;
+  --bank: #2f6fde;
+  --chg-bg: #fff3c2;
+}
+body { font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; letter-spacing: .005em; }
+
+/* controls: filled, no outline until hovered or focused */
+button, select, input[type=text], input[type=number] {
+  background: var(--fill); border: 1px solid transparent; border-radius: 7px; color: var(--text);
+}
+button:hover:not(:disabled), select:hover, input[type=text]:hover, input[type=number]:hover { background: var(--fill-hover); border-color: transparent; }
+select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--bank); outline-offset: 1px; }
+button:disabled { background: var(--fill); color: var(--faint); border-color: transparent; }
+button.primary { background: var(--ui); color: #fff; }
+button.primary:hover:not(:disabled) { background: #000; }
+button.primary:disabled { background: #d9d6d0; color: #fff; }
+
+/* labels: one style everywhere */
+.field label, .inl label, .title .tlabel, .rowlabel, table.trk tbody th {
+  color: var(--sub); font-size: 12.5px; font-weight: 500; letter-spacing: .03em;
+}
+.rowname, .panel h4 { color: var(--sub); font-size: 12px; font-weight: 600; letter-spacing: .08em; }
+.panel h3 { font-size: 18px; font-weight: 600; letter-spacing: 0; }
+.panel h3 .slottag { background: var(--fill); color: var(--sub); font-weight: 600; }
+output { font-weight: 600; color: var(--text); }
+
+/* frame */
+header { border-bottom: 1px solid var(--line); }
+.brand { font-size: 15px; font-weight: 700; }
+nav { border-right: 1px solid var(--line); }
+nav button { background: none; border-radius: 7px; }
+nav button:hover:not(:disabled) { background: var(--fill); }
+nav button.sel, nav button.sel:hover { background: var(--fill-hover); color: var(--text); font-weight: 600; }
+nav button.sel .num { color: var(--sub); }
+.panel { border: 1px solid var(--line); border-radius: 12px; }
+.title input.name, .title input.tempo { background: var(--fill); }
+.title input.name:hover, .title input.tempo:hover { background: var(--fill-hover); }
+.title .num { color: var(--faint); }
+.tabs { border-bottom: 1px solid var(--line); }
+.tabs button, .tabs button:hover:not(:disabled) { background: none; }
+.tabs button.sel { border-bottom-color: var(--ui); }
+
+/* ON/OFF */
+button.onoff { background: var(--fill); color: var(--sub); border-color: transparent; }
+button.onoff:not(.on):hover { background: var(--fill-hover); color: var(--sub); }
+button.onoff.on, button.onoff.on:hover { background: var(--on); border-color: var(--on); color: #fff; }
+
+/* bank / FX pickers */
+.bankpick button { background: var(--fill); border-color: transparent; }
+.bankpick button.sel, .bankpick button.sel:hover { background: var(--bank); border-color: var(--bank); }
+.bankpick button.target:not(.sel) { background: var(--target); color: var(--on); }
+.radiocell:hover { background: var(--fill); }
+
+/* -/+ : quiet until used */
+button.pm { background: none; color: var(--faint); }
+button.pm:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+
+/* sliders */
+input[type=range]::-webkit-slider-runnable-track { background: var(--line2); }
+input[type=range]::-webkit-slider-thumb { background: var(--ui); }
+
+/* steps */
+select.nsel { background: #fff; }
+.field:has(.chg), .inl:has(.chg), .vcol.chg, .nstep:has(.chg) { background: var(--chg-bg); }
+
+/* ===== stronger look: "hardware" =====
+   Bahnschrift (built into Windows; DIN-like, as on equipment panels) for all text,
+   a dark top bar like the unit's body, cool greys, and labels in small caps-style tracking. */
+:root {
+  --bg: #eef0f2;
+  --panel: #ffffff;
+  --line: #dde1e5;
+  --line2: #c9ced4;
+  --fill: #eceff2;
+  --fill-hover: #e1e5e9;
+  --text: #15181c;
+  --sub: #5d6670;
+  --faint: #a3abb4;
+  --ui: #23272c;
+  --bank: #2b6de0;
+}
+body, button, select, input { font-family: Bahnschrift, "Segoe UI", system-ui, sans-serif; }
+body { font-size: 14.5px; letter-spacing: .01em; }
+
+header { background: #1d2024; border-bottom: none; }
+.brand { color: #fff; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; font-size: 14px; }
+header .msg { color: #9aa3ad; }
+header button { background: #2c3137; color: #e8ebee; }
+header button:hover:not(:disabled) { background: #3a4047; }
+header button:disabled { background: #262a2f; color: #6b737c; }
+header button.primary { background: var(--on); color: #fff; }
+header button.primary:hover:not(:disabled) { background: #cf3a3f; }
+header button.primary:disabled { background: #3a2a2c; color: #8a6f71; }
+
+nav { background: #f7f8f9; }
+nav button .num { font-variant-numeric: tabular-nums; }
+nav button.sel, nav button.sel:hover { background: var(--fill-hover); font-weight: 600; }
+
+.title .num { color: var(--faint); font-weight: 600; }
+.title input.name { font-weight: 600; letter-spacing: .02em; }
+.tabs button { letter-spacing: .06em; text-transform: uppercase; font-size: 13px; font-weight: 600; }
+
+.field label, .inl label, .title .tlabel, .rowlabel, table.trk tbody th, table.trk thead th {
+  font-size: 12px; font-weight: 400; letter-spacing: .08em; text-transform: uppercase; color: var(--sub);
+}
+.rowname, .panel h4 { font-size: 12px; font-weight: 600; letter-spacing: .12em; }
+.panel { border: none; border-radius: 14px; }
+.panel h3 { font-size: 20px; font-weight: 600; letter-spacing: .02em; }
+.panel h3 .slottag { font-size: 12px; letter-spacing: .08em; }
+output { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.bankpick button { font-weight: 600; font-size: 18px; }
+button.onoff { font-weight: 600; letter-spacing: .08em; }
+header button, header button:disabled { border-color: transparent; }
+header button.primary:disabled { background: #2c3137; color: #6b737c; }
+
+/* Light / Dark switch: sun / moon at the right end of the title line */
+.title .mode { margin-left: auto; display: flex; gap: 2px; background: var(--fill); border-radius: 8px; padding: 3px; }
+.title .mode button { min-width: 0; width: 40px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; background: none; color: var(--faint); }
+.title .mode button:hover:not(:disabled) { background: var(--fill-hover); color: var(--text); }
+.title .mode button.sel, .title .mode button.sel:hover { background: var(--panel); color: var(--text); }
+
+/* ===== dark ===== */
+:root[data-theme=dark] {
+  color-scheme: dark;     /* native lists, scrollbars and radios in dark too */
+  --bg: #121417;
+  --panel: #1b1e22;
+  --line: #2a2f35;
+  --line2: #3a4048;
+  --fill: #262a30;
+  --fill-hover: #30353c;
+  --text: #e8ebee;
+  --sub: #9aa3ad;
+  --faint: #5f6770;
+  --ui: #d5dae0;
+  --on: #e5484d;
+  --target: #4d2326;
+  --bank: #3b7cf0;
+  --chg-bg: #3d3412;
+}
+:root[data-theme=dark] nav { background: #16181b; }
+:root[data-theme=dark] .bankpick button.target:not(.sel) { color: #ff9ea1; }
+:root[data-theme=dark] .card .letter.target { color: #ff9ea1; }
+:root[data-theme=dark] button.primary { color: #121417; }
+:root[data-theme=dark] header button.primary { color: #fff; }
+:root[data-theme=dark] select.nsel { background: var(--fill); }
+:root[data-theme=dark] .confirm { background: #2c2610; border-color: #5b4b16; }
+:root[data-theme=dark] table.trk tbody tr + tr { border-top-color: var(--line); }
+:root[data-theme=dark] .panel h3 .slottag { background: var(--fill); }
+:root[data-theme=dark] input[type=range]:hover::-webkit-slider-thumb { background: #fff; }
+header button.primary, header button.primary:disabled { border-color: transparent; }
+:root[data-theme=dark] header button.primary:disabled { color: #6b737c; }
+
+/* ===== type: no all-caps ===== */
+.brand, .tabs button, .field label, .inl label, .title .tlabel, .rowlabel, .rowname, .panel h4,
+table.trk tbody th, table.trk thead th, .panel h3 .slottag {
+  text-transform: none; letter-spacing: .01em;
+}
+.rowname, .panel h4 { font-size: 13px; }
+.field label, .inl label, .title .tlabel, .rowlabel, table.trk th { font-size: 13px; }
+.tabs button { font-size: 14px; }
+
+/* ===== Atkinson Hyperlegible Next (SIL OFL, Braille Institute; files and licenses in src/fonts) =====
+   Next for everything. */
+@font-face { font-family: "Hyper Sans"; src: url("fonts/atkinson-hyperlegible-next-latin-400-normal.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "Hyper Sans"; src: url("fonts/atkinson-hyperlegible-next-latin-600-normal.woff2") format("woff2"); font-weight: 500 700; }
+body, button, select, input { font-family: "Hyper Sans", "Segoe UI", system-ui, sans-serif; }
+/* one face everywhere, patch names included (the 12-character limit is kept by the input) */
+.title input.name { font-weight: 600; letter-spacing: 0; }
+nav button .nm { font-size: 14px; }
+select { font-size: 14px; }
+
+/* FX name in the panel title */
+.panel h3 { font-family: "Hyper Sans", "Segoe UI", system-ui, sans-serif; font-weight: 600; }
+
+/* ===== layout: Bank | FX on one line, tabs on the title line ===== */
+.pickers { display: flex; align-items: flex-end; gap: 0; margin-bottom: 18px; }
+.pickers > .bankrow { margin-bottom: 0; }
+.pickers > .bankrow + .bankrow { border-left: 1px solid var(--line); margin-left: 36px; padding-left: 36px; }
+/* tabs as a segmented switch (like the sun / moon one), not an underline */
+.title .tabs { border-bottom: none; margin: 0 0 0 40px; gap: 2px; background: var(--fill); border-radius: 9px; padding: 3px; }
+.title .tabs button { height: 36px; width: 112px; margin: 0; border: none; border-radius: 7px; color: var(--sub); }
+.title .tabs button:hover:not(:disabled) { background: var(--fill-hover); color: var(--text); }
+.title .tabs button.sel, .title .tabs button.sel:hover { background: var(--panel); color: var(--text); }
+.title { margin-bottom: 22px; }
+.panel h3 .slottag { margin-right: 6px; }
+.panel h3 .slottag + .slottag { margin-right: 12px; }
+
+/* -/+ : small round buttons, so they read as buttons */
+button.pm, button.pm.v { width: 26px; height: 26px; padding: 0; border-radius: 50%; background: var(--fill); color: var(--sub); font-size: 15px; line-height: 1; justify-self: center; }
+button.pm:hover:not(:disabled) { background: var(--fill-hover); color: var(--text); }
+button.pm:disabled { background: var(--fill); color: var(--faint); opacity: .5; }
+/* tempo: wide enough for "300.0" plus the spin arrows */
+.title input.tempo { width: 128px; padding: 0 8px 0 12px; }
+
+/* every list in the parameter fields has one width */
+.field select, .field .split select { width: 220px; }
+.split { display: grid; gap: 6px; padding: 4px 0; grid-template-columns: none; }
+
+/* tiles (Bank and FX) */
+.fxtiles { display: grid; grid-template-columns: repeat(4, 150px); gap: 8px; }
+.tile { background: var(--panel); border: 2px solid transparent; border-radius: 10px; padding: 8px 10px; cursor: pointer; display: grid; gap: 6px; }
+.tile:hover { border-color: var(--line2); }
+.tile.sel, .tile.sel:hover { border-color: var(--bank); }
+.tiletop { display: flex; align-items: center; }
+.tiletop .tl { font-weight: 600; font-size: 18px; }
+.tname { font-size: 13px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* steps: 16 in one even row, no blocks */
+.steps, .notesteps { grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+/* note step lists sit on the white panel now: give them the normal fill */
+select.nsel, :root[data-theme=dark] select.nsel { background: var(--fill); }
+.steps button.pm, .steps button.pm:disabled { background: var(--fill); }
+
+/* "Knob" radio in each FX tile (FX TARGET, one of four) */
+.knobpick { display: inline-flex; align-items: center; gap: 6px; width: max-content; padding: 2px 6px 2px 2px; margin-left: -2px; border-radius: 6px; font-size: 12.5px; color: var(--sub); cursor: pointer; }
+.knobpick:hover { background: var(--fill); }
+.knobpick input { width: 15px; height: 15px; margin: 0; accent-color: var(--on); cursor: pointer; }
+.knobpick:has(input:checked) { color: var(--text); }
+/* Knob: quieter — small, grey, no red (red means ON) */
+.knobpick { font-size: 11.5px; color: var(--faint); gap: 5px; }
+.knobpick input { width: 12px; height: 12px; accent-color: var(--sub); }
+.knobpick:has(input:checked) { color: var(--sub); }
+/* FX type name in the tiles, like the panel title */
+.tname { font-family: "Hyper Sans", "Segoe UI", system-ui, sans-serif; font-size: 14px; font-weight: 500; color: var(--text); }
+
+/* power button in the FX tiles, right next to the letter */
+.tiletop { gap: 10px; }
+button.power { width: 30px; height: 30px; min-width: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--fill); color: var(--faint); border: none; }
+button.power:hover:not(:disabled) { background: var(--fill-hover); color: var(--sub); }
+button.power.on, button.power.on:hover { background: var(--on); color: #fff; }
+
+/* toggle switch in the FX tiles */
+button.switch { position: relative; width: 40px; height: 22px; min-width: 0; padding: 0; border: none; border-radius: 11px; background: var(--line2); }
+button.switch:hover:not(:disabled) { background: var(--faint); }
+button.switch .knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .12s; }
+button.switch.on, button.switch.on:hover { background: var(--on); }
+button.switch.on .knob { left: 21px; }
+/* the switch sits at the top right of the tile */
+.tiletop button.switch { margin-left: auto; }
+
+/* bank tiles: same tile as FX, a bit narrower; the bank's FX on/off as small letters */
+.banktiles { grid-template-columns: repeat(4, 104px); }
+.fxon { display: flex; gap: 6px; font-size: 13px; font-weight: 600; color: var(--faint); }
+.fxon .on { color: var(--on); }
+
+
+/* ♯ ♭ ♮: Atkinson Hyperlegible has none; take only these from the bundled Noto Sans Symbols
+   (SIL OFL, src/fonts/OFL-Noto-Sans-Symbols.txt), whose signs match a sans text face */
+@font-face { font-family: "Hyper Sans"; src: url("fonts/noto-sans-symbols-symbols-400-normal.woff2") format("woff2"); unicode-range: U+266D-266F; }
+
+/* Active / Knob: the same colour as ON (no extra colour) */
+.knobpick input { accent-color: var(--on); }
+.knobpick:has(input:checked) { color: var(--on); font-weight: 600; }
+
+/* ===== Colours: Radix Colors (https://www.radix-ui.com/colors, MIT), steps used by their role =====
+   gray = slate, ON / Active / Knob = red 9, editing = blue 9, changed = amber.
+   1-2 backgrounds · 3-5 control fills (normal / hover / pressed) · 6-8 lines · 9-10 solid colour · 11-12 text */
+:root {
+  --bg: #f9f9fb;          /* slate 2 */
+  --panel: #ffffff;
+  --fill: #f0f0f3;        /* slate 3 */
+  --fill-hover: #e8e8ec;  /* slate 4 */
+  --line: #e0e1e6;        /* slate 5 */
+  --line2: #cdced6;       /* slate 7 */
+  --faint: #8b8d98;       /* slate 9 */
+  --sub: #60646c;         /* slate 11 */
+  --text: #1c2024;        /* slate 12 */
+  --ui: #1c2024;          /* slider knob: slate 12 */
+  --on: #e5484d;          /* red 9 */
+  --bank: #0090ff;        /* blue 9 */
+  --chg-bg: #fff7c2;      /* amber 3 */
+  --chg: #ffc53d;         /* amber 9 */
+  /* top bar: always the dark slate */
+  --bar: #18191b; --bar-fill: #272a2d; --bar-fill-hover: #2e3135; --bar-text: #edeef0; --bar-sub: #b0b4ba; --bar-faint: #696e77;
+}
+:root[data-theme=dark] {
+  --bg: #111113;          /* slate 1 (dark) */
+  --panel: #18191b;       /* slate 2 */
+  --fill: #212225;        /* slate 3 */
+  --fill-hover: #272a2d;  /* slate 4 */
+  --line: #2e3135;        /* slate 5 */
+  --line2: #43484e;       /* slate 7 */
+  --faint: #696e77;       /* slate 9 */
+  --sub: #b0b4ba;         /* slate 11 */
+  --text: #edeef0;        /* slate 12 */
+  --ui: #edeef0;
+  --on: #e5484d;          /* red 9 */
+  --bank: #0090ff;        /* blue 9 */
+  --chg-bg: #302008;      /* amber 3 (dark) */
+  --chg: #ffc53d;         /* amber 9 */
+}
+header { background: var(--bar); }
+.brand { color: var(--bar-text); }
+header .msg { color: var(--bar-sub); }
+header button { background: var(--bar-fill); color: var(--bar-text); }
+header button:hover:not(:disabled) { background: var(--bar-fill-hover); }
+header button:disabled, header button.primary:disabled, :root[data-theme=dark] header button.primary:disabled { background: var(--bar-fill); color: var(--bar-faint); }
+header button.primary { background: var(--on); color: #fff; }
+header button.primary:hover:not(:disabled) { background: #dc3e42; }   /* red 10 */
+nav, :root[data-theme=dark] nav { background: var(--panel); }
+button.primary:hover:not(:disabled) { background: #dc3e42; }
+input[type=range]:hover::-webkit-slider-thumb, :root[data-theme=dark] input[type=range]:hover::-webkit-slider-thumb { background: var(--sub); }
+.confirm, :root[data-theme=dark] .confirm { background: var(--chg-bg); border-color: var(--chg); }
+
+/* ===== vertical alignment of text next to controls =====
+   - labels: trim the text box to cap height .. baseline, so centring puts the letters (not the
+     line box with its extra space) in the middle of a switch, radio or list
+   - radios: drawn as just the circle, so their box is the circle */
+.knobpick > span, .inl > label, .field > label, .tiletop .tl, .rowname, .rowlabel, table.trk th, .title .tlabel {
+  text-box: trim-both cap alphabetic;
+}
+.knobpick input[type=radio] {
+  -webkit-appearance: none; appearance: none; flex: none;
+  width: 12px; height: 12px; margin: 0; border-radius: 50%;
+  border: 1.5px solid var(--faint); background: transparent;
+}
+.knobpick input[type=radio]:checked { border-color: var(--on); background: radial-gradient(circle, var(--on) 0 2.6px, transparent 3px); }
+.knobpick input[type=radio]:focus-visible { outline: 2px solid var(--bank); outline-offset: 2px; }
+/* the first line of every tile is as tall as the switch, with or without one */
+.tiletop { min-height: 22px; }
+
+/* top bar: product name, then the folder as a path */
+.brand { display: flex; align-items: baseline; gap: 6px; margin-right: 18px; text-transform: none; letter-spacing: .01em; }
+.brand .sub { font-weight: 400; color: var(--bar-sub); }
+.pathbox { display: flex; align-items: center; gap: 8px; width: 340px; height: 36px; padding: 0 12px; border-radius: 7px; background: var(--bar-fill); color: var(--bar-text); overflow: hidden; white-space: nowrap; }
+.pathbox .ico { display: inline-flex; color: var(--bar-sub); flex: none; }
+.pathbox .seg { overflow: hidden; text-overflow: ellipsis; }
+.pathbox .sep { color: var(--bar-faint); }
+.pathbox.closed, .pathbox .none { color: var(--bar-faint); }
+header button.open { min-width: 0; width: 80px; }
+header button.change { width: 140px; }
+
+/* System settings */
+nav button.sysitem { margin-bottom: 6px; }
+nav button.sysitem .num { display: inline-flex; align-items: center; color: var(--sub); }
+.title h2.systitle { margin: 0; font-size: 22px; font-weight: 600; }
+.syspanel { max-width: 760px; }
+.eqch { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.eqch button { min-width: 0; height: 32px; padding: 0 12px; font-size: 13px; }
+.eqch button.sel, .eqch button.sel:hover { background: var(--bank); color: #fff; }
+
+/* icon buttons in the top bar: folder (change folder), gear (system settings) */
+header button.iconbtn { position: relative; min-width: 0; width: 40px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+header button.iconbtn.gear.sel, header button.iconbtn.gear.sel:hover { background: var(--bank); color: #fff; }
+header button.iconbtn .dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--chg); }
+.pathbox { width: 300px; }
+
+/* top bar follows the theme: light bar in light mode, dark bar in dark mode (Radix slate) */
+:root {
+  --bar: #ffffff; --bar-fill: #f0f0f3; --bar-fill-hover: #e8e8ec;   /* slate 3 / 4 */
+  --bar-text: #1c2024; --bar-sub: #60646c; --bar-faint: #8b8d98;     /* slate 12 / 11 / 9 */
+}
+:root[data-theme=dark] {
+  --bar: #18191b; --bar-fill: #272a2d; --bar-fill-hover: #2e3135;   /* slate 2 / 4 / 5 (dark) */
+  --bar-text: #edeef0; --bar-sub: #b0b4ba; --bar-faint: #696e77;     /* slate 12 / 11 / 9 (dark) */
+}
+header { border-bottom: 1px solid var(--line); }
+
+/* product name: plain and clear, no mark in front */
+.brand { font-size: 17px; font-weight: 700; color: var(--bar-text); letter-spacing: 0; margin-right: 20px; }
+
+/* ===== Mid: grey theme between light and dark (Radix gray, dark scale, a few steps up) ===== */
+:root[data-tone=mid] {
+  --bg: #3a3a3a;          /* gray 6 */
+  --panel: #484848;       /* gray 7 */
+  --fill: #313131;        /* gray 5: fields sit darker than the panel */
+  --fill-hover: #2a2a2a;  /* gray 4 */
+  --line: #606060;        /* gray 8 */
+  --line2: #6e6e6e;       /* gray 9 */
+  --faint: #8e8e8e;
+  --sub: #b4b4b4;         /* gray 11 */
+  --text: #eeeeee;        /* gray 12 */
+  --ui: #eeeeee;
+  --chg-bg: #4d4321;
+  --bar: #313131; --bar-fill: #484848; --bar-fill-hover: #606060;
+  --bar-text: #eeeeee; --bar-sub: #b4b4b4; --bar-faint: #8e8e8e;
+}
+:root[data-tone=mid] nav { background: var(--panel); }
+
+/* Mid, lighter: clearly between light and dark (closer to Ableton's mid greys) */
+:root[data-tone=mid] {
+  --bg: #555555;
+  --panel: #636363;
+  --fill: #4c4c4c;        /* fields still sit darker than the panel */
+  --fill-hover: #444444;
+  --line: #747474;
+  --line2: #858585;
+  --faint: #a3a3a3;
+  --sub: #d2d2d2;
+  --text: #f4f4f4;
+  --ui: #f4f4f4;
+  --chg-bg: #6e6130;
+  --bar: #4a4a4a; --bar-fill: #5d5d5d; --bar-fill-hover: #6a6a6a;
+  --bar-text: #f4f4f4; --bar-sub: #d2d2d2; --bar-faint: #a3a3a3;
+}
+
+/* ===== Colours: GitHub Primer (https://primer.style, MIT) — Light / Dark Dimmed / Dark =====
+   This block decides every colour; the earlier ones are overridden.
+   bg = canvas.inset/subtle, panel = canvas.default, fill = btn.bg, line = border.default,
+   text = fg.default / fg.muted / fg.subtle, ON = danger.emphasis, editing = accent.emphasis,
+   changed = attention.subtle / attention.fg */
+:root {
+  --bg: #f6f8fa; --panel: #ffffff;
+  --fill: #f6f8fa; --fill-hover: #eaeef2;
+  --line: #d0d7de; --line2: #afb8c1;
+  --text: #1f2328; --sub: #656d76; --faint: #6e7781; --ui: #1f2328;
+  --on: #cf222e; --bank: #0969da;
+  --chg-bg: #fff8c5; --chg: #bf8700;
+  --bar: #ffffff; --bar-fill: #f6f8fa; --bar-fill-hover: #eaeef2;
+  --bar-text: #1f2328; --bar-sub: #656d76; --bar-faint: #8c959f;
+}
+:root[data-tone=mid] {          /* Dark Dimmed */
+  --bg: #1c2128; --panel: #22272e;
+  --fill: #2d333b; --fill-hover: #373e47;
+  --line: #444c56; --line2: #545d68;
+  --text: #adbac7; --sub: #768390; --faint: #636e7b; --ui: #adbac7;
+  --on: #c93c37; --bank: #316dca;
+  --chg-bg: #3a3324; --chg: #c69026;
+  --bar: #2d333b; --bar-fill: #373e47; --bar-fill-hover: #444c56;
+  --bar-text: #adbac7; --bar-sub: #768390; --bar-faint: #636e7b;
+}
+:root[data-tone=dark] {         /* Dark */
+  --bg: #010409; --panel: #0d1117;
+  --fill: #21262d; --fill-hover: #30363d;
+  --line: #30363d; --line2: #484f58;
+  --text: #e6edf3; --sub: #7d8590; --faint: #6e7681; --ui: #e6edf3;
+  --on: #da3633; --bank: #1f6feb;
+  --chg-bg: #2e2711; --chg: #d29922;
+  --bar: #161b22; --bar-fill: #21262d; --bar-fill-hover: #30363d;
+  --bar-text: #e6edf3; --bar-sub: #7d8590; --bar-faint: #6e7681;
+}
+/* Primer controls have a thin border */
+button, select, input[type=text], input[type=number], .pathbox, .title .tabs, .title .mode { border: 1px solid var(--line); }
+button.onoff.on, button.switch, button.pm, .bankpick button.sel, .tile, nav button, .tabs button, .mode button, .eqch button.sel,
+header button.primary, button.primary, header button.iconbtn.gear.sel { border-color: transparent; }
+nav, :root[data-theme=dark] nav, :root[data-tone=mid] nav { background: var(--panel); }
+.panel { border: 1px solid var(--line); }
+.tile { border: 2px solid var(--line); }
+.tile.sel, .tile.sel:hover { border-color: var(--bank); }
+button.primary:hover:not(:disabled), header button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--on); }
+
+/* ===== Colours: Catppuccin (https://catppuccin.com, MIT) — Latte (light) / Frappé (dark) =====
+   This block decides every colour; the earlier ones are overridden.
+   bg = mantle, panel = base, fields = crust / surface0, lines = surface1 / surface2,
+   text = text / subtext0 / overlay1, ON = red, editing = blue, changed = yellow (tinted). */
+:root {
+  --bg: #e6e9ef; --panel: #eff1f5;
+  --fill: #dce0e8; --fill-hover: #ccd0da;
+  --line: #ccd0da; --line2: #acb0be;
+  --text: #4c4f69; --sub: #6c6f85; --faint: #8c8fa1; --ui: #4c4f69;
+  --on: #d20f39; --bank: #1e66f5; --on-text: #ffffff;
+  --chg-bg: #f3e3c8; --chg: #df8e1d;
+  --bar: #dce0e8; --bar-fill: #ccd0da; --bar-fill-hover: #bcc0cc;
+  --bar-text: #4c4f69; --bar-sub: #6c6f85; --bar-faint: #8c8fa1;
+}
+:root[data-tone=mid] {          /* Frappé */
+  --bg: #292c3c; --panel: #303446;
+  --fill: #414559; --fill-hover: #51576d;
+  --line: #51576d; --line2: #626880;
+  --text: #c6d0f5; --sub: #a5adce; --faint: #838ba7; --ui: #c6d0f5;
+  --on: #e78284; --bank: #8caaee; --on-text: #232634;
+  --chg-bg: #4f4b4a; --chg: #e5c890;
+  --bar: #232634; --bar-fill: #414559; --bar-fill-hover: #51576d;
+  --bar-text: #c6d0f5; --bar-sub: #a5adce; --bar-faint: #838ba7;
+}
+/* text on the coloured fills (Frappé's accents are light, so the text there is dark) */
+.bankpick button.sel, .bankpick button.sel:hover, .eqch button.sel, .eqch button.sel:hover,
+header button.iconbtn.gear.sel, header button.primary, button.primary { color: var(--on-text); }
+
+/* scrollbars in the theme's colours (the browser's own dark scrollbar did not match Frappé) */
+html, nav, main, select { scrollbar-color: var(--line2) var(--panel); }
+main { scrollbar-color: var(--line2) var(--bg); }
+
+/* About: a small link at the bottom right, opening a centred panel */
+.aboutlink { position: fixed; right: 26px; bottom: 12px; z-index: 5; min-width: 0; height: 28px; padding: 0 12px; font-size: 12.5px; color: var(--sub); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.aboutlink:hover:not(:disabled) { color: var(--text); background: var(--fill); }
+.overlay { position: fixed; inset: 0; background: rgb(0 0 0 / .35); display: flex; align-items: center; justify-content: center; z-index: 10; }
+.panel.about { width: 560px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); overflow: auto; }
+.panel.about p, .panel.about li { color: var(--text); line-height: 1.5; }
+.panel.about ul { padding-left: 18px; margin: 4px 0 14px; }
+.panel.about a { color: var(--bank); }
+.panel.about h4 { margin: 16px 0 6px; }
+.panel.about .actions { justify-content: flex-end; margin-top: 10px; }
+nav > button { flex: none; }

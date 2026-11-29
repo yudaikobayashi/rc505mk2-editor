@@ -1,29 +1,40 @@
 
 // ---------------------------------------------------------------- state
 const S = {
+  sysTab: 'input',    // tab shown in the System settings
   dir: null,          // DATA folder handle
   mems: new Map(),    // no -> { cur: {name,text,doc}, other }
   edits: new Map(),   // no -> Map(key -> number)
   sel: 1,
   tab: 'ifx',
-  bank: { ifx: null, tfx: null }, // shown bank; null = the memory's start bank
-  slot: { ifx: 'A', tfx: 'A' },
+  view: { ifx: null, tfx: null }, // bank shown for editing; null = the bank in use
+  slot: { ifx: 'A', tfx: 'A' },     // FX shown in the parameter panel
   confirm: false,
   msg: '',
 };
 
+const VERSION = '0.1.0';
+const REPO = 'https://github.com/yudaikobayashi/rc505mk2-editor';
 const BANKS = ['A', 'B', 'C', 'D'];
 const INSERT = {
   ifx: ['ALL', 'MIC1', 'MIC2', 'INST1-L', 'INST1-R', 'INST2-L', 'INST2-R'],
   tfx: ['ALL', 'TRACK1', 'TRACK2', 'TRACK3', 'TRACK4', 'TRACK5'],
 };
 const typeName = (ctx, i) => (FX_TYPES[ctx].find(t => t[0] === i)?.[1] ?? `?${i}`);
-const pretty = n => n.replace(/_V505V2$/, ' 1').replace(/_/g, ' ');
+// Display case: "SW MODE" -> "SW Mode", "D.LEVEL" -> "D.Level", "OSC_BOT" -> "Osc Bot".
+// Only ALL-CAPS words change; short codes stay; words with digits (1/4, 4MEAS) and mixed case (kHz) are kept.
+const KEEP = new Set(['SW', 'FX', 'EQ', 'SEQ', 'NS', 'USB', 'MIDI', 'PC', 'RX', 'CTL', 'INST1', 'INST2', 'LPF', 'BPF', 'HPF', 'ON', 'OFF', 'MIC', 'INST', 'G2B', 'LFO', 'BPM', 'TR', 'CTL', 'EXP']);
+const nice = s => String(s).replace(/[A-Za-z0-9][A-Za-z0-9#']*/g, w =>
+  /\d/.test(w) || w.length === 1 || w !== w.toUpperCase() || KEEP.has(w) ? w : w[0] + w.slice(1).toLowerCase())
+  .replace(/#/g, '♯');   // "#" in note and key names -> ♯
+const pretty = n => nice(n.replace(/_V505V2$/, ' 1').replace(/_/g, ' '));
 
 // ---------------------------------------------------------------- values
-const mem = () => S.mems.get(S.sel);
+// A "pair" is the two copies of one file set: a memory (1-99) or the system settings ('sys').
+const pairOf = no => (no === 'sys' ? S.sys : S.mems.get(no));
+const mem = () => pairOf(S.sel);
 function orig(no, key) {
-  return S.mems.get(no)?.cur.doc?.fields.get(key)?.value;
+  return pairOf(no)?.cur.doc?.fields.get(key)?.value;
 }
 function val(key, no = S.sel) {
   const e = S.edits.get(no);
@@ -37,6 +48,7 @@ function put(key, v, no = S.sel) {
   if (!e.size) S.edits.delete(no);
 }
 function set(key, v, no = S.sel) {
+  if (pairOf(no)?.cur.bad) { S.msg = pairOf(no).cur.bad; return render(); } // unknown format: read-only
   put(key, v, no);
   render();
 }
@@ -78,17 +90,43 @@ async function readPair(dir, no) {
   return p.cur ? p : null;
 }
 
-// Reads the current copy of a memory in full (once).
+// Reads the current copy of a memory (or the system settings) in full (once).
 async function ensure(no) {
-  const p = S.mems.get(no);
+  const p = pairOf(no);
   if (!p || p.cur.doc) return;
   p.cur.text = ascii(await p.cur.file.arrayBuffer());
   p.cur.doc = parse(p.cur.text);
+  p.cur.bad = checkFormat(p.cur.text, p.cur.doc, no === 'sys' ? 'sys' : 'mem');
+}
+
+// Only the file format this editor was made for can be edited and saved: the same header and
+// exactly the same set of fields as the RC-505mkII files it was checked against (three backups,
+// 2026-01/02, all identical). Anything else (e.g. a firmware update that adds fields) opens read-only.
+const FORMAT = {
+  header: '<database name="RC-505MK2" revision="0">',
+  mem: { n: 20863, hash: 'bd539eb' },
+  sys: { n: 434, hash: '47faf821' },
+};
+function fieldHash(doc) {
+  let h = 0x811c9dc5;
+  const s = [...doc.fields.keys()].join(',');
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16);
+}
+function checkFormat(text, doc, kind) {
+  const f = FORMAT[kind];
+  if (!text.slice(0, 200).includes(FORMAT.header) || doc.fields.size !== f.n || fieldHash(doc) !== f.hash)
+    return 'Unknown file format (different firmware?): shown read-only, nothing is saved.';
+  return '';
+}
+
+async function readSys(dir) {
+  const p = pickByCount(await readCopy(dir, 'SYSTEM1.RC0'), await readCopy(dir, 'SYSTEM2.RC0'));
+  return p.cur ? p : null;
 }
 
 async function select(no) {
   S.sel = no;
-  S.bank = { ifx: null, tfx: null };
   render();
   try {
     await ensure(no);
@@ -98,18 +136,58 @@ async function select(no) {
   if (S.sel === no) render();
 }
 
+// The last folder is kept in IndexedDB, so the next visit can reopen it.
+// A browser cannot open a folder from a typed path; it needs one pick first.
+const DB = { name: 'rc505mk2-editor', store: 'handles', key: 'dir' };
+function idb(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(DB.name, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(DB.store);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction(DB.store, mode);
+      const req = fn(tx.objectStore(DB.store));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error);
+    };
+  });
+}
+const savedDir = () => idb('readonly', st => st.get(DB.key)).catch(() => null);
+const saveDir = dir => idb('readwrite', st => st.put(dir, DB.key)).catch(() => {});
+
 async function openFolder() {
   let dir;
   try {
-    dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+    dir = await window.showDirectoryPicker({ id: 'rc505mk2', mode: 'readwrite', startIn: S.saved ?? 'documents' });
   } catch {
     return;
   }
-  try { dir = await dir.getDirectoryHandle('DATA'); } catch { /* picked DATA itself */ }
+  const names = [dir.name];
+  try { dir = await dir.getDirectoryHandle('DATA'); names.push('DATA'); } catch { /* picked DATA itself */ }
+  await loadFolder(dir, names);
+}
+
+// Reopen the folder from the last visit (asks for access when the browser needs it).
+async function reopen() {
+  const dir = S.saved;
+  if (!dir) return openFolder();
+  const opts = { mode: 'readwrite' };
+  if ((await dir.queryPermission(opts)) !== 'granted' && (await dir.requestPermission(opts)) !== 'granted') {
+    S.msg = 'No access to the folder.';
+    return render();
+  }
+  await loadFolder(dir);
+}
+
+async function loadFolder(dir, names) {
   if (!(await hasMemory(dir))) {
     S.msg = 'No memory files here. Pick the ROLAND or DATA folder.';
     return render();
   }
+  // folder names shown as a path (a browser does not give the full path, only the names it opened)
+  if (names) { S.path = names; store.set('rc505mk2-path', JSON.stringify(names)); }
+  S.saved = dir;
+  saveDir(dir);
   S.dir = dir;
   S.mems.clear();
   S.edits.clear();
@@ -125,6 +203,7 @@ async function openFolder() {
       return p;
     }));
     pairs.forEach((p, i) => p && S.mems.set(i + 1, p));
+    S.sys = await readSys(dir);
     S.msg = '';
   } catch (e) {
     S.msg = `Cannot read the folder: ${e.message}`;
@@ -136,6 +215,7 @@ async function openFolder() {
 
 // Read-only preview: ?demo=<path of a DATA folder under this server>
 async function openDemo(base) {
+  S.path = base.split('/').filter(Boolean).slice(-2);
   S.loading = true;
   S.msg = 'Loading...';
   render();
@@ -151,6 +231,15 @@ async function openDemo(base) {
     return pickByCount(...files);
   }));
   pairs.forEach((p, i) => p.cur && S.mems.set(i + 1, p));
+  const sysFiles = await Promise.all(['SYSTEM1.RC0', 'SYSTEM2.RC0'].map(async n => {
+    const r = await fetch(`${base}/${n}`);
+    if (!r.ok) return null;
+    const text = ascii(await r.arrayBuffer());
+    const doc = parse(text);
+    return { name: n, text, doc, count: doc.count, bad: checkFormat(text, doc, 'sys') };
+  }));
+  S.sys = pickByCount(...sysFiles).cur ? pickByCount(...sysFiles) : null;
+  for (const q of S.mems.values()) q.cur.bad = checkFormat(q.cur.text, q.cur.doc, 'mem');
   S.loading = false;
   S.msg = 'Preview (read-only)';
   S.demo = true;
@@ -162,12 +251,13 @@ async function hasMemory(dir) {
 }
 
 function partnerName(name) {
+  if (/^SYSTEM[12]\.RC0$/i.test(name)) return name.replace(/[12]/, d => (d === '1' ? '2' : '1'));
   return name.replace(/([AB])\.RC0$/i, (_, c) => (c.toUpperCase() === 'A' ? 'B' : 'A') + '.RC0');
 }
 
 function plan() {
   return [...S.edits.entries()].map(([no, e]) => {
-    const p = S.mems.get(no);
+    const p = pairOf(no);
     const count = Math.max(p.cur.count, p.other?.count ?? 0) + 1;
     return { no, e, p, count, target: p.other ? p.other.name : partnerName(p.cur.name) };
   });
@@ -177,12 +267,13 @@ async function save() {
   const done = [];
   try {
     for (const { no, e, p, count, target } of plan()) {
+      if (p.cur.bad) throw new Error(p.cur.bad);
       const text = write(p.cur.text, p.cur.doc, e, count);
       parse(text); // must still read back
       const w = await (await S.dir.getFileHandle(target, { create: true })).createWritable();
       await w.write(textToBytes(text));
       await w.close();
-      S.mems.set(no, await readPair(S.dir, no));
+      if (no === 'sys') S.sys = await readSys(S.dir); else S.mems.set(no, await readPair(S.dir, no));
       S.edits.delete(no);
       await ensure(no);
       done.push(target);
@@ -202,6 +293,8 @@ function h(tag, attrs = {}, ...kids) {
     if (v === false || v == null) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = v;
+    // as the attribute, so the list opens at the chosen item
+    else if (k === 'selected') el.defaultSelected = !!v;
     else if (k in el && k !== 'list') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
@@ -213,19 +306,33 @@ function h(tag, attrs = {}, ...kids) {
 // ---------------------------------------------------------------- controls (plain HTML only)
 const mark = key => (changed(key) ? 'chg' : '');
 
-// ON/OFF: a plain button that says its state, fixed width, filled when ON.
-function check(key) {
+// Power button for the FX tiles: lit red when ON (like the unit's FX buttons).
+const POWER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>';
+function power(key) {
   const on = !!val(key);
   return h('button', {
-    class: `onoff${on ? ' on' : ''} ${mark(key)}`,
-    'aria-pressed': on ? 'true' : 'false',
-    onclick: e => { e.stopPropagation(); set(key, on ? 0 : 1); },
-  }, on ? 'ON' : 'OFF');
+    class: `power${on ? ' on' : ''} ${mark(key)}`, title: on ? 'ON' : 'OFF', 'aria-pressed': on ? 'true' : 'false',
+    innerHTML: POWER, onclick: e => { e.stopPropagation(); set(key, on ? 0 : 1); },
+  });
 }
+
+// Toggle switch (track with a sliding knob), red when ON.
+function toggleSw(key) {
+  const on = !!val(key);
+  return h('button', {
+    class: `switch${on ? ' on' : ''} ${mark(key)}`, role: 'switch', title: on ? 'ON' : 'OFF',
+    'aria-checked': on ? 'true' : 'false',
+    onclick: e => { e.stopPropagation(); set(key, on ? 0 : 1); },
+  }, h('span', { class: 'knob' }));
+}
+
+// ON/OFF: a plain button that says its state, fixed width, filled when ON.
+// Every plain ON/OFF is a toggle switch (FX tiles, FX parameters, sequencer, tracks).
+const check = key => toggleSw(key);
 
 function choice(key, labels) {
   const v = val(key);
-  const opts = labels.map((l, i) => h('option', { value: i, selected: i === v }, l));
+  const opts = labels.map((l, i) => h('option', { value: i, selected: i === v }, nice(l)));
   if (v >= labels.length) opts.push(h('option', { value: v, selected: true }, `?${v}`));
   return h('select', {
     class: mark(key),
@@ -234,124 +341,319 @@ function choice(key, labels) {
   }, opts);
 }
 
+// Which control a value gets (one rule everywhere):
+//   ON/OFF            -> ON/OFF button
+//   named choices or a count (types, modes, patterns, frequencies, notes, SEQ MAX) -> list
+//   an amount (level, depth, tone, dB, ms, time) -> slider with -/+
+// A list over a numeric range (min..max), e.g. SEQ MAX 1-16 or PITCH -3..+4 OCT.
+function pickCtl(key, e) {
+  const v = val(key);
+  const opts = [];
+  for (let i = Math.min(e.min, v); i <= Math.max(e.max, v); i++) opts.push(h('option', { value: i, selected: i === v }, nice(e.show(i))));
+  return h('select', { class: mark(key), onchange: ev => set(key, Number(ev.target.value)) }, opts);
+}
+
 // A plain <input type=range> with the shown value next to it.
+// -/+ : one step at a time, for fine adjustment.
+function stepBtn(key, d, min, max, cls = '') {
+  const v = val(key);
+  return h('button', {
+    class: `pm ${cls}`, disabled: d < 0 ? v <= min : v >= max,
+    onclick: e => { e.stopPropagation(); set(key, Math.min(max, Math.max(min, v + d))); },
+  }, d < 0 ? '−' : '+');
+}
+
 function slider(key, e) {
   const v = val(key);
   const min = Math.min(e.min, v), max = Math.max(e.max, v);
   const out = h('output', {}, e.show(v));
   return h('div', { class: `slider ${mark(key)}` },
+    stepBtn(key, -1, min, max),
     h('input', {
       type: 'range', min, max, step: 1, value: v,
       oninput: ev => { out.textContent = e.show(Number(ev.target.value)); },
       onchange: ev => set(key, Number(ev.target.value)),
     }),
+    stepBtn(key, 1, min, max),
     out);
 }
 
 function field(label, ctl, opts = {}) {
   return h('div', { class: `field${opts.off ? ' off' : ''}` },
-    h('label', {}, label, opts.guess ? h('sup', { title: 'Range or display not confirmed' }, '?') : null),
+    h('label', {}, nice(label), opts.guess ? h('sup', { title: 'Range or display not confirmed' }, '?') : null),
     ctl);
+}
+
+// The control for a value, by its encoding (one rule everywhere; see above).
+function ctlFor(key, e) {
+  const onOff = e.labels && e.labels.length === 2 && e.labels[0] === 'OFF' && e.labels[1] === 'ON';
+  return onOff ? check(key)
+    : e.split ? splitCtl(key, e)
+    : e.note ? noteCtl(key, e)
+    : e.labels ? choice(key, e.labels)
+    : e.pick ? pickCtl(key, e)
+    : slider(key, e);
 }
 
 function paramField(key, p, fxName, opts = {}) {
   if (!has(key)) return null;
   const e = enc(p, fxName);
-  const onOff = e.labels && e.labels.length === 2 && e.labels[0] === 'OFF' && e.labels[1] === 'ON';
-  const ctl = onOff ? check(key) : e.labels && e.labels.length <= 12 ? choice(key, e.labels) : slider(key, e);
-  return field(p.name, ctl, { ...opts, guess: e.guess });
+  return field(p.name, ctlFor(key, e), { ...opts, guess: e.guess });
+}
+
+// Note values (or OFF) in a list, the last entry switches to a number set with a
+// slider (RATE: a value, DELAY TIME: ms). The slider keeps its place when hidden.
+function splitCtl(key, e) {
+  const { fixed, lo, unit } = e.split;
+  const v = val(key);
+  const free = v >= lo;
+  const out = h('output', {}, free ? e.show(v) : '');
+  const sel = h('select', {
+    class: mark(key),
+    onchange: ev => {
+      const x = ev.target.value;
+      if (x !== 'free') return set(key, Number(x));
+      set(key, unit === 'ms' ? 211 : lo + 50); // 200 ms / value 50
+    },
+  },
+  Array.from({ length: fixed }, (_, i) => h('option', { value: i, selected: !free && i === v }, nice(e.show(i)))),
+  h('option', { value: 'free', selected: free }, unit));
+  // the list has the same width as every other list; the slider shows on its own line, only for ms / Value
+  const max = Math.max(e.max, v);
+  const rng = free ? h('div', { class: 'slider' },
+    stepBtn(key, -1, lo, max),
+    h('input', {
+      type: 'range', min: lo, max, step: 1, value: v,
+      oninput: ev => { out.textContent = e.show(Number(ev.target.value)); },
+      onchange: ev => set(key, Number(ev.target.value)),
+    }),
+    stepBtn(key, 1, lo, max), out) : null;
+  return h('div', { class: `split ${mark(key)}` }, sel, rng);
+}
+
+
+// C1..G9 as two lists side by side: note name and octave (as in the sequencer steps).
+// music sharp (♯); drawn with the bundled Noto Sans Symbols (Atkinson has no ♯ / ♭)
+const NOTE_NAMES = PITCH;   // C, D♭, D, E♭, E, F, F♯, G, A♭, A, B♭, B (as the keys)
+function noteCtl(key, e) {
+  const v = val(key), n = v % 12, o = Math.floor(v / 12);
+  const put2 = (nn, oo) => set(key, Math.min(e.max, oo * 12 + nn));
+  return h('div', { class: `notepick ${mark(key)}` },
+    h('select', { onchange: ev => put2(Number(ev.target.value), o) },
+      NOTE_NAMES.map((x, i) => h('option', { value: i, selected: i === n }, x))),
+    h('select', { onchange: ev => put2(n, Number(ev.target.value)) },
+      Array.from({ length: Math.floor(e.max / 12) + 1 }, (_, i) => h('option', { value: i, selected: i === o }, i + 1))));
 }
 
 const panel = (title, ...body) => h('section', { class: 'panel' }, h('h3', {}, title), ...body);
 
-// ---------------------------------------------------------------- views
-function fxView(ctx) {
-  const start = val(`${ctx}/SETUP|A`);
-  const bank = S.bank[ctx] ?? BANKS[start] ?? 'A';
-  const slot = S.slot[ctx];
+const inline = (label, ctl) => h('div', { class: 'inl' }, h('label', {}, nice(label)), ctl);
 
-  // Like the unit: the [A]-[D] buttons pick the bank, and the selected bank lights blue.
-  const bankBar = h('div', { class: 'banks' },
-    h('span', { class: 'banklabel' }, 'BANK'),
-    BANKS.map(b => h('button', {
-      class: b === bank ? 'sel' : '',
-      onclick: () => { S.bank[ctx] = b; render(); },
-    }, b)));
+// A vertical slider with its value above and a label below (steps, EQ bands).
+function vcol(key, p, fx, label, opts = {}) {
+  if (!has(key)) return h('div');
+  const e = opts.e ?? enc(p, fx);
+  const v = val(key);
+  const min = Math.min(e.min, v), max = Math.max(e.max, v);
+  const out = h('output', {}, e.show(v));
+  // + above, - below, so they sit at the ends the slider moves toward
+  return h('div', { class: `vcol${opts.off ? ' off' : ''} ${mark(key)}` },
+    out,
+    stepBtn(key, 1, min, max, 'v'),
+    h('input', {
+      type: 'range', class: `vert${opts.short ? ' short' : ''}`, min, max, step: 1, value: v,
+      oninput: ev => { out.textContent = e.show(Number(ev.target.value)); },
+      onchange: ev => set(key, Number(ev.target.value)),
+    }),
+    stepBtn(key, -1, min, max, 'v'),
+    h('span', {}, nice(label)));
+}
 
-  const bankPanel = panel(`Bank ${bank}`,
-    field('SW', check(`${ctx}/${bank}|A`)),
-    field('MODE', choice(`${ctx}/${bank}|B`, ['SINGLE', 'MULTI'])),
-    field('FX TARGET', choice(`${ctx}/${bank}|C`, BANKS)),
-    field('BANK AT LOAD', choice(`${ctx}/SETUP|A`, BANKS)));
+// Parameter helpers for one FX: k(name) = key, f(name) = a normal field.
+function fxParams(key, fx) {
+  const ps = FX_PARAMS[fx] ?? [];
+  const p = n => ps.find(q => q.name === n);
+  const k = n => `${key}|${p(n).tag}`;
+  return { ps, p, k, f: n => (p(n) ? paramField(k(n), p(n), fx) : null) };
+}
 
-  const types = FX_TYPES[ctx].map(([i, n]) => [i, pretty(n)]);
-  const slotsPanel = panel('FX',
-    h('div', { class: 'slots' }, BANKS.map(s => {
-      const base = `${ctx}/${bank}${s}`;
-      const t = val(`${base}|C`);
-      const pick = () => { S.slot[ctx] = s; render(); };
-      return h('div', { class: `slot${s === slot ? ' sel' : ''}${val(`${base}|A`) ? ' on' : ''}`, onclick: pick },
-        // pink = FX TARGET, the FX the [INPUT FX]/[TRACK FX] knob controls (as on the unit)
-        h('button', {
-          class: `letter${BANKS[val(`${ctx}/${bank}|C`)] === s ? ' target' : ''}`,
-          title: BANKS[val(`${ctx}/${bank}|C`)] === s ? 'FX TARGET' : '',
-          onclick: pick,
-        }, s),
-        check(`${base}|A`),
-        h('select', {
-          class: mark(`${base}|C`),
-          onclick: e => e.stopPropagation(),
-          onchange: e => set(`${base}|C`, Number(e.target.value)),
-        }, types.map(([i, n]) => h('option', { value: i, selected: i === t }, n))));
-    })));
-
-  const base = `${ctx}/${bank}${slot}`;
-  const tname = typeName(ctx, val(`${base}|C`));
-  const fxPanel = panel(`FX ${slot} · ${pretty(tname)}`,
-    field('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
-    field('INSERT', choice(`${base}|D`, INSERT[ctx])),
-    h('hr'),
-    (FX_PARAMS[tname] ?? []).map(p => paramField(`${ctx}/${bank}${slot}_${tname}|${p.tag}`, p, tname)));
-
-  const seqKey = `${ctx}/${bank}${slot}_${tname}_SEQ`;
-  const seqPanel = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`)
-    ? panel(`FX ${slot} · Sequencer`, FX_PARAMS[`${tname}_SEQ`].map(p => {
-      // steps past SEQ MAX are not played
-      const step = /^STEP (\d+)$/.exec(p.name);
-      return paramField(`${seqKey}|${p.tag}`, p, `${tname}_SEQ`,
-        { off: step && Number(step[1]) > val(`${seqKey}|F`) + 1 });
-    }))
-    : null;
-
+// Switches on one line, TARGET, two sliders, then the 16 steps as vertical sliders.
+// TARGET picks a parameter of the FX; the steps hold values of that parameter
+// (OSC BOT steps are notes, TRANSPOSE steps are -12..+12).
+function sequencer(key, fx, mainFx) {
+  const { p, k, f } = fxParams(key, fx);
+  const max = val(k('SEQ MAX')) + 1;
+  const names = SEQ_TARGETS[fx] ?? [];
+  const tp = FX_PARAMS[mainFx]?.find(q => q.name === names[val(k('TARGET'))]);
+  const stepEnc = tp ? enc(tp, mainFx) : undefined;
+  // Notes: note name and octave as two small lists in each step, all 16 steps on one line.
+  const noteSel = (key, e) => {
+    const v = val(key), n = v % 12, o = Math.floor(v / 12);
+    const put2 = (nn, oo) => set(key, Math.min(e.max, oo * 12 + nn));
+    return h('div', { class: `npair ${mark(key)}` },
+      h('select', { class: 'nsel', onchange: ev => put2(Number(ev.target.value), o) },
+        NOTE_NAMES.map((x, i) => h('option', { value: i, selected: i === n }, x))),
+      h('select', { class: 'nsel oct', onchange: ev => put2(n, Number(ev.target.value)) },
+        Array.from({ length: Math.floor(e.max / 12) + 1 }, (_, i) => h('option', { value: i, selected: i === o }, i + 1))));
+  };
+  const steps = stepEnc?.note
+    ? h('div', { class: 'notesteps' }, Array.from({ length: 16 }, (_, i) =>
+      h('div', { class: `nstep${i + 1 > max ? ' off' : ''}` },
+        noteSel(k(`STEP ${i + 1}`), stepEnc), h('span', {}, i + 1))))
+    : h('div', { class: 'steps' }, Array.from({ length: 16 }, (_, i) =>
+      vcol(k(`STEP ${i + 1}`), p(`STEP ${i + 1}`), fx, i + 1, { off: i + 1 > max, e: stepEnc })));
+  // part of the FX's own panel (it is a set of the FX's parameters), not a panel of its own
   return [
-    bankBar,
-    h('div', { class: `grid${seqPanel ? '' : ' noseq'}` },
-      h('div', { class: 'stack' }, slotsPanel, bankPanel),
-      fxPanel,
-      seqPanel),
+    h('h4', {}, 'Sequencer'),
+    h('div', { class: 'switches' }, ['SW', 'SYNC', 'RETRIG'].map(n => inline(n === 'SW' ? 'On/Off' : n, check(k(n))))),
+    names.length ? field('TARGET', choice(k('TARGET'), names)) : f('TARGET'),
+    ['SEQ RATE', 'SEQ MAX'].map(f),
+    // what the numbers are: the steps, and which parameter they set
+    h('div', { class: 'rowlabel' }, `Step 1–16  (${nice(tp?.name ?? 'value')})`),
+    steps,
   ];
 }
 
+// FX whose parameters have a shape of their own. Others are a plain list.
+const FX_LAYOUT = {
+  // 16 steps, each with a level and a length
+  STEP_SLICER: (key, fx) => {
+    const { p, k, f } = fxParams(key, fx);
+    const max = val(k('STEP MAX')) + 1;
+    const row = (what, short) => Array.from({ length: 16 }, (_, i) =>
+      vcol(k(`STEP ${what} ${i + 1}`), p(`STEP ${what} ${i + 1}`), fx, i + 1, { off: i + 1 > max, short }));
+    // the steps go in the right half of the same panel, like the sequencer
+    return {
+      body: ['RATE', 'STEP MAX', 'DEPTH', 'COMP THRESHOLD', 'COMP GAIN'].map(f),
+      side: [
+        h('h4', {}, 'Steps'),
+        h('div', { class: 'rowlabel' }, 'Level'), h('div', { class: 'steps' }, row('LVL')),
+        h('div', { class: 'rowlabel' }, 'Length'), h('div', { class: 'steps' }, row('LEN', true)),
+      ],
+    };
+  },
+  // four bands side by side like a graphic EQ, frequency and Q under the mids
+  EQ: (key, fx) => {
+    const { p, k } = fxParams(key, fx);
+    const sel = n => {
+      const e = enc(p(n), fx);
+      return e.labels ? choice(k(n), e.labels) : slider(k(n), e);
+    };
+    const band = (n, label, extra) => h('div', { class: 'band' },
+      vcol(k(n), p(n), fx, label),
+      extra ? extra.map(([lab, name]) => h('div', { class: `bandsel ${mark(k(name))}` }, h('label', {}, lab), sel(name))) : null);
+    return { body: h('div', { class: 'eq' },
+      band('LO GAIN', 'LO'),
+      band('LO-MID GAIN', 'LO-MID', [['FREQ', 'LO-MID FREQ'], ['Q', 'LO-MID Q']]),
+      band('HI-MID GAIN', 'HI-MID', [['FREQ', 'HI-MID FREQ'], ['Q', 'HI-MID Q']]),
+      band('HI GAIN', 'HI'),
+      h('div', { class: 'band level' }, vcol(k('LEVEL'), p('LEVEL'), fx, 'LEVEL'))) };
+  },
+};
+
+// ---------------------------------------------------------------- views
+function fxView(ctx) {
+  const start = val(`${ctx}/SETUP|A`);
+  const inUse = BANKS[start] ?? 'A';
+  const bank = S.view[ctx] ?? inUse;   // the bank being edited
+  const slot = S.slot[ctx];
+
+  const target = BANKS[val(`${ctx}/${bank}|C`)];
+  // Bank settings of the bank being edited, on the line of the bank picker.
+  // Bank ON/OFF and MODE are ON / MULTI in every memory seen so far, so they are
+  // shown only when a memory has another value (nothing is hidden that differs).
+  const tKey = `${ctx}/${bank}|C`;
+  const swKey = `${ctx}/${bank}|A`, modeKey = `${ctx}/${bank}|B`;
+  // Banks A-D as tiles, like the FX tiles: letter, its On/Off (only shown when OFF; it is ON in
+  // every memory seen so far), the FX of the bank that are on (red letters), and an "Active" radio
+  // = the bank selected when this memory is recalled (saved in the file). Clicking a tile picks
+  // the bank to edit (blue frame).
+  const bankRow = h('div', { class: 'bankrow' },
+    h('div', { class: 'rowname' }, 'Bank'),
+    h('div', { class: 'fxtiles banktiles' }, BANKS.map((b, i) => {
+      const sw = `${ctx}/${b}|A`;
+      return h('div', { class: `tile${b === bank ? ' sel' : ''}`, onclick: () => { S.view[ctx] = b; render(); } },
+        h('div', { class: 'tiletop' }, h('span', { class: 'tl' }, b),
+          val(sw) !== 1 || changed(sw) ? toggleSw(sw) : null),
+        h('div', { class: 'fxon' }, BANKS.map(s => h('span', { class: val(`${ctx}/${b}${s}|A`) ? 'on' : '' }, s))),
+        h('label', {
+          class: `knobpick ${i === start ? mark(`${ctx}/SETUP|A`) : ''}`, title: 'The bank selected when this memory is recalled',
+          onclick: e => e.stopPropagation(),
+        },
+        h('input', { type: 'radio', name: `bank-${ctx}`, checked: i === start, onchange: () => set(`${ctx}/SETUP|A`, i) }),
+        h('span', {}, 'Active')));
+    })),
+    val(modeKey) !== 1 || changed(modeKey) ? h('div', { class: 'bankset' }, inline('Mode', choice(modeKey, ['SINGLE', 'MULTI']))) : null);
+
+  // FX A-D as one tile each: letter, ON/OFF (lit red), the FX type, and a "Knob" radio.
+  // Clicking a tile picks the FX to edit (blue frame); the type is changed in the panel below.
+  // The radio is FX TARGET: the one FX the [INPUT FX]/[TRACK FX] knob moves (one of four).
+  const types = FX_TYPES[ctx].map(([i, n]) => [i, pretty(n)]);
+  const tn = s => pretty(typeName(ctx, val(`${ctx}/${bank}${s}|C`)));
+  const slotRow = h('div', { class: 'bankrow' },
+    h('div', { class: 'rowname' }, 'FX'),
+    h('div', { class: 'fxtiles' }, BANKS.map(s => h('div', {
+      class: `tile${s === slot ? ' sel' : ''}`, onclick: () => { S.slot[ctx] = s; render(); },
+    },
+    h('div', { class: 'tiletop' }, h('span', { class: 'tl' }, s), toggleSw(`${ctx}/${bank}${s}|A`)),
+    h('div', { class: 'tname' }, tn(s)),
+    h('label', {
+      class: `knobpick ${target === s ? mark(tKey) : ''}`, title: 'The FX the [INPUT FX] / [TRACK FX] knob moves',
+      onclick: e => e.stopPropagation(),
+    },
+    h('input', { type: 'radio', name: `knob-${ctx}`, checked: target === s, onchange: () => set(tKey, BANKS.indexOf(s)) }),
+    h('span', {}, 'Knob'))))));
+
+  const base = `${ctx}/${bank}${slot}`;
+  const tname = typeName(ctx, val(`${base}|C`));
+  const layout = FX_LAYOUT[tname] && has(`${base}_${tname}|A`)
+    ? FX_LAYOUT[tname](`${base}_${tname}`, tname)
+    : { body: (FX_PARAMS[tname] ?? []).map(p => paramField(`${base}_${tname}|${p.tag}`, p, tname)) };
+  // The sequencer (or STEP SLICER's steps) is part of the FX: one panel,
+  // the FX's parameters on the left, the sequencer on the right.
+  const seqKey = `${base}_${tname}_SEQ`;
+  const side = FX_PARAMS[`${tname}_SEQ`] && has(`${seqKey}|A`) ? sequencer(seqKey, `${tname}_SEQ`, tname) : layout.side ?? null;
+  // which bank and FX this is, as small grey tags, apart from the FX type
+  const fxPanel = panel([h('span', { class: 'slottag' }, `Bank ${bank}`), h('span', { class: 'slottag' }, `FX ${slot}`), pretty(tname)],
+    h('div', { class: `fxbody${side ? ' two' : ''}` },
+      h('div', { class: 'col' },
+        field('TYPE', h('select', {
+          class: mark(`${base}|C`),
+          onchange: e => set(`${base}|C`, Number(e.target.value)),
+        }, types.map(([i, n]) => h('option', { value: i, selected: i === val(`${base}|C`) }, n)))),
+        field('SW MODE', choice(`${base}|B`, ['TOGGLE', 'MOMENT'])),
+        field('INSERT', choice(`${base}|D`, INSERT[ctx])),
+        h('hr'),
+        layout.body),
+      side ? h('div', { class: 'col side' }, side) : null));
+
+  // Bank and FX pickers side by side on one line, the FX panel below
+  return [h('div', { class: 'pickers' }, bankRow, slotRow), fxPanel];
+}
+
 function nameOf(no) {
+  if (no === 'sys') return 'System';
   const p = S.mems.get(no);
   if (!p) return '';
   if (!p.cur.doc) return p.cur.title; // not read in full yet
   return Array.from('ABCDEFGHIJKL', t => String.fromCharCode(val(`mem/NAME|${t}`, no) ?? 32)).join('');
 }
 
-function memoryView() {
+// Name and tempo sit on the title line, so they are always in view.
+function titleRow() {
   const nameChanged = [...'ABCDEFGHIJKL'].some(t => changed(`mem/NAME|${t}`));
   const nameIn = h('input', {
-    type: 'text', value: nameOf(S.sel).trimEnd(), maxLength: 12, class: nameChanged ? 'chg' : '',
+    type: 'text', value: nameOf(S.sel).trimEnd(), maxLength: 12, spellcheck: false,
+    class: `name${nameChanged ? ' chg' : ''}`, title: 'Memory name (12 characters)',
     onchange: e => {
-      const s = e.target.value.replace(/[^\x20-\x7e]/g, '').padEnd(12, ' ').slice(0, 12);
+      const s = e.target.value.replace(/[^ -~]/g, '').padEnd(12, ' ').slice(0, 12);
       [...'ABCDEFGHIJKL'].forEach((t, i) => put(`mem/NAME|${t}`, s.charCodeAt(i)));
       render();
     },
   });
   const tempo = val('mem/MASTER|A');
   const tempoIn = h('input', {
-    type: 'number', min: 40, max: 300, step: 0.1, value: (tempo / 10).toFixed(1), class: mark('mem/MASTER|A'),
+    type: 'number', min: 40, max: 300, step: 0.1, value: (tempo / 10).toFixed(1), class: `tempo ${mark('mem/MASTER|A')}`,
     onchange: e => {
       const t = Math.round(Number(e.target.value) * 10);
       if (!(t >= 400 && t <= 3000)) return render();
@@ -361,11 +663,55 @@ function memoryView() {
     },
   });
   const recorded = [1, 2, 3, 4, 5].some(t => val(`mem/TRACK${t}|W`));
-  return h('div', { class: 'grid noseq' },
-    panel('Memory',
-      field('NAME', nameIn),
-      field('TEMPO', h('div', {}, tempoIn, recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null))),
-    panel('Track FX', [1, 2, 3, 4, 5].map(t => field(`TRACK ${t}`, check(`mem/TRACK${t}|H`)))));
+  return h('div', { class: 'title' },
+    h('span', { class: 'num' }, String(S.sel).padStart(2, '0')),
+    nameIn,
+    h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
+    recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null,
+    modeSwitch());
+}
+
+// Light / Dark (sun / moon), at the right end of the title line; kept in the browser.
+const ICON = {
+  mid: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>',
+  light: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>',
+  dark: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+};
+function modeSwitch() {
+  const NAMES = { light: 'Light', dark: 'Dark' };   // Catppuccin Latte / Frappé
+  return h('div', { class: 'mode' }, ['light', 'dark'].map(m => h('button', {
+    class: S.mode === m ? 'sel' : '', title: NAMES[m],
+    'aria-label': NAMES[m], innerHTML: ICON[m],
+    onclick: () => setMode(m),
+  })));
+}
+
+// [TRACK FX] on/off of each track (the track's FX switch on the unit).
+// Track settings (the unit's [TRACK] button screens): memory settings, not FX.
+// Tags follow the order of the Parameter Guide (TRACK 1-5); defaults match the
+// factory values (PAN 50 = CENTER, PLAY LEVEL 100). Tags after H are not mapped yet.
+const TRACK_PARAMS = [
+  ['REVERSE', 'A', 'onoff'],
+  ['1SHOT', 'B', 'onoff'],
+  ['PAN', 'C', { ...range(0, 100, v => (v === 50 ? 'Center' : v < 50 ? `L${50 - v}` : `R${v - 50}`)) }],
+  ['PLAY LEVEL', 'D', range(0, 200)],
+  ['START MODE', 'E', ['IMMEDIATE', 'FADE']],
+  ['STOP MODE', 'F', ['IMMEDIATE', 'FADE', 'LOOP']],
+  ['DUB MODE', 'G', ['OVERDUB', 'REPLACE1', 'REPLACE2']],
+  ['FX', 'H', 'onoff'],
+];
+function tracksView() {
+  const cell = (t, tag, kind) => {
+    const key = `mem/TRACK${t}|${tag}`;
+    if (!has(key)) return h('td');
+    return h('td', { class: mark(key) },
+      kind === 'onoff' ? check(key) : Array.isArray(kind) ? choice(key, kind) : slider(key, kind));
+  };
+  return h('section', { class: 'panel' },
+    h('table', { class: 'trk' },
+      h('thead', {}, h('tr', {}, h('th'), [1, 2, 3, 4, 5].map(t => h('th', {}, `Track ${t}`)))),
+      h('tbody', {}, TRACK_PARAMS.map(([name, tag, kind]) =>
+        h('tr', {}, h('th', {}, nice(name)), [1, 2, 3, 4, 5].map(t => cell(t, tag, kind)))))));
 }
 
 function list() {
@@ -374,54 +720,217 @@ function list() {
     const unused = n === `Memory${String(no).padStart(2, '0')}`;
     return h('button', {
       class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
-      onclick: () => select(no),
+      onclick: () => { S.view = { ifx: null, tfx: null }; select(no); },
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
     S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null);
   }));
+}
+
+// About: what this is, where to read more, and the licenses
+function aboutPanel() {
+  const close = () => { S.about = false; render(); };
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  const row = (name, href, lic) => h('li', {}, link(href, name), ` — ${lic}`);
+  return h('div', { class: 'overlay', onclick: close },
+    h('section', { class: 'panel about', role: 'dialog', 'aria-label': 'About', onclick: e => e.stopPropagation() },
+      h('h3', {}, `RC-505mkII Editor ${VERSION}`),
+      h('p', {}, 'Edits the memory and system settings of a BOSS RC-505mkII from its files (USB storage mode). ',
+        'An unofficial tool, not made by or affiliated with BOSS / Roland.'),
+      h('p', {}, 'Provided "as is", without warranty of any kind. Use it at your own risk: the author is not responsible ',
+        'for any loss of data, damage to the unit or other trouble caused by using it.'),
+      h('p', {}, 'Source code: ', link(REPO, REPO.replace('https://', ''))),
+      h('h4', {}, 'License'),
+      h('p', {}, 'MIT License, Copyright (c) 2026 Yudai Kobayashi.'),
+      h('h4', {}, 'Uses'),
+      h('ul', {},
+        row('rc505mk2-mcp (FX tables)', 'https://github.com/hysteve/rc505mk2-mcp', 'MIT, Copyright (c) 2026 Steve Mason'),
+        row('Atkinson Hyperlegible Next (font)', 'https://github.com/googlefonts/atkinson-hyperlegible-next', 'SIL OFL 1.1, Braille Institute'),
+        row('Noto Sans Symbols (♯ ♭)', 'https://github.com/notofonts/symbols', 'SIL OFL 1.1, The Noto Project Authors'),
+        row('Catppuccin (colours)', 'https://catppuccin.com', 'MIT'),
+        row('Lucide (cog icon)', 'https://lucide.dev', 'ISC')),
+      h('div', { class: 'actions' }, h('button', { onclick: close }, 'Close'))));
+}
+
+function revertAll() {
+  if (!confirm(`Discard the changes in ${S.edits.size} ${S.edits.size === 1 ? 'memory' : 'memories'}?`)) return;
+  S.edits.clear();
+  render();
 }
 
 function confirmPanel() {
   return h('div', { class: 'confirm' },
     h('strong', {}, 'Write these files?'),
     h('ul', {}, plan().map(x => h('li', {},
-      `${String(x.no).padStart(2, '0')} ${nameOf(x.no).trimEnd()} → ${x.target} (${x.e.size} values, count ${x.count.toString(16).toUpperCase().padStart(4, '0')})`))),
+      `${x.no === 'sys' ? '' : String(x.no).padStart(2, '0') + ' '}${nameOf(x.no).trimEnd()} → ${x.target} (${x.e.size} values, count ${x.count.toString(16).toUpperCase().padStart(4, '0')})`))),
     h('div', { class: 'actions' },
       h('button', { class: 'primary', onclick: save }, 'Write'),
       h('button', { onclick: () => { S.confirm = false; render(); } }, 'Cancel')));
 }
 
+// cog (path from Lucide "settings", ISC)
+const GEAR = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+// ---------------------------------------------------------------- system settings
+// One panel per tab; the values come from SYSTEM1/2.RC0 (see src/sysdefs.js for the mapping).
+function sysFields(defs) {
+  return defs.map(([sec, tag, label, e]) => {
+    const key = `sys/${sec}|${tag}`;
+    return has(key) ? field(label, ctlFor(key, e), { guess: e.guess }) : null;
+  });
+}
+function systemView() {
+  const msg = mem().cur.bad ? h('p', { class: 'note' }, mem().cur.bad) : null;
+  if (S.sysTab === 'eq') {
+    const ch = S.eqCh ?? 'EQ_MIC1';
+    const k = t => `sys/${ch}|${t}`;
+    const sel = t => h('div', { class: `bandsel ${mark(k(t))}` }, h('label', {}, EQ_DEF[t][0].replace(/^(Lo|Hi)-Mid /, '')), ctlFor(k(t), EQ_DEF[t][1]));
+    const band = (t, extra) => h('div', { class: 'band' }, vcol(k(t), null, null, EQ_DEF[t][0], { e: EQ_DEF[t][1] }), extra ? extra.map(sel) : null);
+    return [msg,
+      h('div', { class: 'eqch' }, EQ_CHANNELS.map(([sec, label]) =>
+        h('button', { class: sec === ch ? 'sel' : '', onclick: () => { S.eqCh = sec; render(); } }, label))),
+      h('section', { class: 'panel syspanel' },
+        field('SW', check(k('A'))),
+        h('hr'),
+        h('div', { class: 'eq' }, band('B'), band('F', ['D', 'E']), band('I', ['G', 'H']), band('C'),
+          h('div', { class: 'band level' }, vcol(k('J'), null, null, 'LEVEL', { e: EQ_DEF.J[1] }))),
+        h('hr'),
+        field('Lo Cut', ctlFor(k('K'), EQ_DEF.K[1])),
+        field('Hi Cut', ctlFor(k('L'), EQ_DEF.L[1])))];
+  }
+  return [msg, h('section', { class: 'panel syspanel' }, sysFields(SYS[S.sysTab] ?? []))];
+}
+
+const FOLDER = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>';
+
+// ---------------------------------------------------------------- light / dark
+const store = { // localStorage may be missing or blocked; then the choice lasts only this visit
+  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+// Two modes: Light (Catppuccin Latte) and Dark (Catppuccin Frappé: the CSS block data-tone=mid).
+// An old "mid" setting reads as dark.
+S.mode = ['dark', 'mid'].includes(store.get('rc505mk2-mode')) ? 'dark' : 'light';
+const applyMode = m => {
+  document.documentElement.dataset.theme = m === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.tone = m === 'light' ? 'light' : 'mid';
+};
+try { S.path = JSON.parse(store.get('rc505mk2-path')) ?? undefined; } catch { /* none */ }
+applyMode(S.mode);
+function setMode(m) {
+  S.mode = m;
+  store.set('rc505mk2-mode', m);
+  applyMode(m);
+  render();
+}
+
+// the tabs sit on the title line, after the name and tempo
+function titleWithTabs(tabs) {
+  const t = S.sel === 'sys' ? h('div', { class: 'title' }, h('h2', { class: 'systitle' }, 'System'), modeSwitch())
+    : mem()?.cur.doc ? titleRow() : h('div', { class: 'title' }, h('span', { class: 'num' }, String(S.sel).padStart(2, '0')));
+  t.insertBefore(tabs, t.querySelector('.mode'));
+  return t;
+}
+
 function render() {
   const app = document.getElementById('app');
   const n = S.edits.size;
+  // the folder as a path (folder icon + names), then the actions that fit the state
+  const names = S.path ?? (S.saved ? [S.saved.name] : null);
+  const pathBox = h('div', { class: `pathbox${S.dir || S.demo ? '' : ' closed'}`, title: names ? names.join(' / ') : '' },
+    names ? names.map((n, i) => [i ? h('span', { class: 'sep' }, '›') : null, h('span', { class: 'seg' }, n)])
+      : h('span', { class: 'none' }, 'No folder'));
   const header = h('header', {},
     h('div', { class: 'brand' }, 'RC-505mkII Editor'),
-    h('button', { onclick: openFolder, disabled: !!S.loading }, S.loading ? 'Loading...' : S.dir ? `Folder: ${S.dir.name}` : 'Open folder'),
+    pathBox,
+    !S.dir && !S.demo && S.saved ? h('button', { class: 'open', onclick: reopen, disabled: !!S.loading }, S.loading ? 'Loading…' : 'Open') : null,
+    // folder button: pick another folder (or the first one)
+    h('button', {
+      class: 'iconbtn', onclick: openFolder, disabled: !!S.loading, innerHTML: FOLDER,
+      title: names ? 'Change folder' : 'Choose folder', 'aria-label': names ? 'Change folder' : 'Choose folder',
+    }),
     h('span', { class: 'msg' }, S.msg),
-    h('button', { disabled: !n, onclick: () => { S.edits.clear(); render(); } }, 'Revert'),
+    // gear: the system settings (press again to go back to the memory)
+    S.sys ? h('button', {
+      class: `iconbtn gear${S.sel === 'sys' ? ' sel' : ''}`, innerHTML: GEAR + (S.edits.has('sys') ? '<span class="dot"></span>' : ''),
+      title: 'System settings', 'aria-label': 'System settings', 'aria-pressed': S.sel === 'sys' ? 'true' : 'false',
+      onclick: () => { if (S.sel === 'sys') select(S.lastMem ?? 1); else { S.lastMem = S.sel; select('sys'); } },
+    }) : null,
+    h('button', { disabled: !n, onclick: revertAll }, 'Revert'),
     h('button', { class: 'primary', disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } },
       n ? `Save (${n})` : 'Save'));
   if (!S.mems.size) {
     app.replaceChildren(header, h('div', { class: 'empty' }, S.loading ? S.msg : 'Open the ROLAND folder of the RC-505mkII.'));
     return;
   }
-  const tabs = h('div', { class: 'tabs' }, [['ifx', 'Input FX'], ['tfx', 'Track FX'], ['mem', 'Memory']].map(([k, l]) =>
-    h('button', { class: S.tab === k ? 'sel' : '', onclick: () => { S.tab = k; render(); } }, l)));
+  const sysMode = S.sel === 'sys';
+  const tabList = sysMode
+    ? [['input', 'Input'], ['output', 'Output'], ['mixer', 'Mixer'], ['eq', 'EQ'], ['midi', 'MIDI / USB']]
+    : [['ifx', 'Input FX'], ['tfx', 'Track FX'], ['trk', 'Tracks']];
+  const cur = sysMode ? S.sysTab : S.tab;
+  const tabs = h('div', { class: 'tabs' }, tabList.map(([k, l]) =>
+    h('button', { class: cur === k ? 'sel' : '', onclick: () => { if (sysMode) S.sysTab = k; else S.tab = k; render(); } }, l)));
   const body = !mem() ? h('p', {}, 'No such memory.')
     : !mem().cur.doc ? h('p', { class: 'loading' }, 'Loading...')
-    : S.tab === 'mem' ? memoryView() : fxView(S.tab);
+    : sysMode ? systemView()
+    : S.tab === 'trk' ? tracksView() : fxView(S.tab);
   // keep the scroll positions across a re-render
   const navTop = app.querySelector('nav')?.scrollTop ?? 0;
   const mainTop = app.querySelector('main')?.scrollTop ?? 0;
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
-      h('div', { class: 'title' },
-        h('span', { class: 'num' }, String(S.sel).padStart(2, '0')),
-        h('h2', {}, nameOf(S.sel).trimEnd())),
-      tabs, body)));
+      titleWithTabs(tabs), body)));
+  // About: a small link at the bottom right of the window
+  app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
+  if (S.about) app.append(aboutPanel());
   app.querySelector('nav').scrollTop = navTop;
   app.querySelector('main').scrollTop = mainTop;
 }
 
 const demo = new URLSearchParams(location.search).get('demo');
-if (demo) openDemo(demo); else render();
+if (demo) {
+  // preview only: ?demo=<DATA>&no=4&tab=ifx&bank=B&slot=D
+  const q = new URLSearchParams(location.search);
+  S.tab = q.get('tab') ?? 'ifx';
+  if (q.get('mode')) { S.mode = q.get('mode') === 'light' ? 'light' : 'dark'; applyMode(S.mode); }
+  if (q.get('about')) S.about = true;
+  S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
+  if (q.get('systab')) S.sysTab = q.get('systab');
+  if (q.get('bank')) S.view[S.tab] = q.get('bank');
+  if (q.get('slot')) S.slot[S.tab] = q.get('slot');
+  openDemo(demo);
+}
+else {
+  render();
+  savedDir().then(async dir => {
+    if (!dir) return;
+    S.saved = dir;
+    // Open at once if the browser still allows access; otherwise one click on "Open <name>".
+    if ((await dir.queryPermission({ mode: 'readwrite' })) === 'granted') await loadFolder(dir);
+    else render();
+  });
+}
+
+// Keys: Up/Down = previous/next memory, Ctrl+S = save.
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    if (S.edits.size && !S.demo) { S.confirm = true; render(); }
+    return;
+  }
+  if (e.key === 'Escape' && S.confirm) { S.confirm = false; render(); return; }
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  const t = e.target;
+  if (t.matches?.('input, select, textarea')) return; // arrows change the value there
+  const nos = [...S.mems.keys()];
+  const i = nos.indexOf(S.sel) + (e.key === 'ArrowDown' ? 1 : -1);
+  if (i < 0 || i >= nos.length) return;
+  e.preventDefault();
+  S.view = { ifx: null, tfx: null };
+  select(nos[i]).then(() => document.querySelector('nav button.sel')?.scrollIntoView({ block: 'nearest' }));
+});
+
+// Ask before leaving the page with unsaved changes.
+window.addEventListener('beforeunload', e => {
+  if (S.edits.size) e.preventDefault();
+});

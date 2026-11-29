@@ -30,3 +30,10 @@ node test/rc0.test.mjs <DATA folder>
 - FX type numbers, parameter names and value tables: [rc505mk2-mcp](https://github.com/hysteve/rc505mk2-mcp) (MIT, Copyright (c) 2026 Steve Mason).
   `python -I tools/gen_fxdefs.py <rc505mk2-mcp>` writes src/fxdefs.js. It reads the sources as text and runs none of them.
 - Parameter order: BOSS RC-505mkII Parameter Guide.
+- Settings (cog) icon: path from [Lucide](https://lucide.dev) (ISC).
+- Colours: [Catppuccin](https://catppuccin.com) (MIT) — Latte (light) and Frappé (dark).
+- Fonts: [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) (Braille Institute, SIL Open Font License 1.1), latin subset woff2 from Fontsource, in src/fonts with their licenses. The ♯ ♭ signs come from [Noto Sans Symbols](https://github.com/notofonts/symbols) (SIL OFL 1.1), also in src/fonts.
+
+## License
+
+MIT, Copyright (c) 2026 Yudai Kobayashi. See LICENSE. Third-party parts keep their own licenses (listed above and in src/fonts).
