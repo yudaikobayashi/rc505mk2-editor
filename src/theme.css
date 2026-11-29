@@ -526,3 +526,15 @@ nav > .row.picked > button { background: var(--fill-hover); }
 .title .memacts button { min-width: 0; height: 36px; padding: 0 12px; }
 .title .memacts button.danger { color: var(--on); }
 .title .tabs { margin-left: auto; }
+
+/* title line: never pushed off screen; when the window is narrow it wraps to a second line */
+.title { flex-wrap: wrap; height: auto; min-height: 44px; row-gap: 10px; }
+.title input.name { width: 220px; }
+.title .rectag { flex: none; padding: 3px 8px; border-radius: 5px; background: var(--fill); color: var(--sub); font-size: 12.5px; white-space: nowrap; }
+.title .memacts { margin-left: 16px; }
+
+/* light / dark switch in the top bar */
+header .mode { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--bar-fill); border: 1px solid var(--line); }
+header .mode button { min-width: 0; width: 34px; height: 30px; padding: 0; display: flex; align-items: center; justify-content: center; border: none; background: none; color: var(--bar-faint); }
+header .mode button:hover:not(:disabled) { background: var(--bar-fill-hover); color: var(--bar-text); }
+header .mode button.sel, header .mode button.sel:hover { background: var(--panel); color: var(--bar-text); }

@@ -227,7 +227,8 @@ async function openDemo(base) {
   S.loading = true;
   S.msg = 'Loading...';
   render();
-  const pairs = await Promise.all(Array.from({ length: 99 }, async (_, i) => {
+  // ten memories at a time: the small local server drops connections when asked for all at once
+  const one = async i => {
     const files = await Promise.all(['A', 'B'].map(async c => {
       const n = `MEMORY${String(i + 1).padStart(3, '0')}${c}.RC0`;
       const r = await fetch(`${base}/${n}`);
@@ -237,7 +238,9 @@ async function openDemo(base) {
       return { name: n, text, doc, count: doc.count, title: headName(text) };
     }));
     return pickByCount(...files);
-  }));
+  };
+  const pairs = [];
+  for (let i = 0; i < 99; i += 10) pairs.push(...await Promise.all(Array.from({ length: Math.min(10, 99 - i) }, (_, k) => one(i + k))));
   pairs.forEach((p, i) => p.cur && S.mems.set(i + 1, p));
   const sysFiles = await Promise.all(['SYSTEM1.RC0', 'SYSTEM2.RC0'].map(async n => {
     const r = await fetch(`${base}/${n}`);
@@ -1010,12 +1013,11 @@ function titleRow() {
     h('span', { class: 'num' }, String(S.sel).padStart(2, '0')),
     nameIn,
     h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
-    recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null,
-    memActions(),
-    modeSwitch());
+    recorded ? h('span', { class: 'rectag', title: 'This memory has recorded phrases' }, 'Recorded') : null,
+    memActions());
 }
 
-// Light / Dark (sun / moon), at the right end of the title line; kept in the browser.
+// Light / Dark (sun / moon), in the top bar; kept in the browser.
 const ICON = {
   mid: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>',
   light: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>',
@@ -1276,9 +1278,9 @@ function setMode(m) {
 
 // the tabs sit on the title line, after the name and tempo
 function titleWithTabs(tabs) {
-  const t = S.sel === 'sys' ? h('div', { class: 'title' }, h('h2', { class: 'systitle' }, 'System'), modeSwitch())
+  const t = S.sel === 'sys' ? h('div', { class: 'title' }, h('h2', { class: 'systitle' }, 'System'))
     : mem()?.cur.doc ? titleRow() : h('div', { class: 'title' }, h('span', { class: 'num' }, String(S.sel).padStart(2, '0')));
-  t.insertBefore(tabs, t.querySelector('.mode'));
+  t.append(tabs);
   return t;
 }
 
@@ -1305,6 +1307,8 @@ function render() {
       title: 'Copy the RC-505mkII folder (settings and recordings) to a folder on this PC',
     }, S.busy ? 'Backing up…' : 'Back up'),
     h('span', { class: 'msg' }, S.msg),
+    // light / dark for the whole window
+    modeSwitch(),
     // gear: the system settings (press again to go back to the memory)
     S.sys ? h('button', {
       class: `iconbtn gear${S.sel === 'sys' ? ' sel' : ''}`, innerHTML: GEAR + (S.edits.has('sys') ? '<span class="dot"></span>' : ''),
