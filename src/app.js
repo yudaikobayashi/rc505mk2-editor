@@ -1061,12 +1061,8 @@ function list() {
   return h('nav', {}, [...S.mems.keys()].map(no => {
     const n = nameOf(no).trimEnd();
     const unused = n === `Memory${String(no).padStart(2, '0')}`;
-    // the checkbox picks memories for Swap / Move / Export / Delete (the bar above the content)
-    const box = h('input', {
-      type: 'checkbox', class: 'pick', checked: S.picked.has(no), disabled: !!S.demo, title: 'Select',
-      onchange: () => { if (S.picked.has(no)) S.picked.delete(no); else S.picked.add(no); S.swap = S.exp = S.del = null; render(); },
-    });
-    return h('div', { class: `row${S.picked.has(no) ? ' picked' : ''}` }, box, h('button', {
+    const picked = S.picked.has(no);
+    return h('div', { class: `row${no === S.sel ? ' sel' : ''}${picked ? ' picked' : ''}`, 'data-no': no }, h('button', {
       draggable: !S.demo,
       ondragstart: e => { e.dataTransfer.setData('text/plain', String(no)); e.dataTransfer.effectAllowed = 'move'; },
       ondragover: e => { e.preventDefault(); e.currentTarget.classList.add('dropto'); },
@@ -1074,27 +1070,55 @@ function list() {
       ondrop: e => {
         e.preventDefault();
         const from = Number(e.dataTransfer.getData('text/plain'));
-        if (from && from !== no) { S.swap = { mode: 'move', with: no }; select(from); }
+        if (from && from !== no) { S.swap = { mode: 'move', with: no }; S.exp = S.del = null; select(from); }
       },
       class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
-      onclick: () => { S.view = { ifx: null, tfx: null }; select(no); },
+      // click: open it; Ctrl+click: add to / take from the selection; Shift+click: select a range
+      onclick: e => {
+        S.menu = null;
+        if (e.ctrlKey || e.metaKey) {
+          if (!S.picked.size) S.picked.add(S.sel);
+          if (picked && S.picked.size > 1) S.picked.delete(no); else S.picked.add(no);
+          return render();
+        }
+        if (e.shiftKey) {
+          const lo = Math.min(S.sel, no), hi = Math.max(S.sel, no);
+          S.picked = new Set([...S.mems.keys()].filter(k => k >= lo && k <= hi));
+          return render();
+        }
+        S.picked.clear();
+        S.view = { ifx: null, tfx: null };
+        select(no);
+      },
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
-    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null));
+    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null),
+    // "⋯": what can be done with this memory (or with the selected ones)
+    h('button', {
+      class: 'rowmenu', title: 'Swap, Move, Export, Delete', 'aria-label': 'Memory menu',
+      onclick: e => { e.stopPropagation(); S.menu = S.menu === no ? null : no; render(); },
+    }, '⋯'));
   }));
 }
 
-// The bar for the picked memories: what is picked, and what can be done with it.
-function selectionBar() {
-  const nos = [...S.picked].sort((x, y) => x - y);
-  const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
-  const go = f => () => { S.swap = S.exp = S.del = null; f(); render(); };
-  return h('div', { class: 'selbar' },
-    h('span', { class: 'what' }, `${nos.length} selected: `, nos.slice(0, 4).map(label).join(', '), nos.length > 4 ? ` and ${nos.length - 4} more` : ''),
-    h('button', { disabled: nos.length !== 2, title: 'Pick two memories', onclick: go(() => { S.sel = nos[0]; S.swap = { mode: 'swap', with: nos[1] }; ensure(nos[0]); }) }, 'Swap'),
-    h('button', { disabled: nos.length !== 1, title: 'Pick one memory', onclick: go(() => { S.sel = nos[0]; S.swap = { mode: 'move', with: nos[0] === 1 ? 2 : 1 }; ensure(nos[0]); }) }, 'Move…'),
-    h('button', { onclick: go(() => { S.exp = { pick: new Set(nos) }; }) }, 'Export'),
-    h('button', { class: 'danger', onclick: go(() => { S.del = { pick: nos }; }) }, 'Delete'),
-    h('button', { class: 'clear', title: 'Clear the selection', onclick: () => { S.picked.clear(); S.swap = S.exp = S.del = null; render(); } }, 'Clear'));
+// The menu of a memory, next to its row. With several memories selected (Ctrl/Shift+click)
+// and this one among them, it acts on all of them.
+function rowMenu() {
+  const no = S.menu;
+  const many = S.picked.size > 1 && S.picked.has(no);
+  const nos = many ? [...S.picked].sort((x, y) => x - y) : [no];
+  const go = f => () => { S.menu = null; S.swap = S.exp = S.del = null; f(); render(); };
+  const item = (label, f, disabled) => h('button', { onclick: go(f), disabled }, label);
+  const other = nos.length === 2 ? nos[1] : no === 1 ? 2 : 1;
+  const row = document.querySelector(`nav .row[data-no="${no}"]`)?.getBoundingClientRect();
+  return h('div', { class: 'menuclose', onclick: () => { S.menu = null; render(); } },
+    h('div', { class: 'rowpop', style: row ? `top:${Math.min(row.top, innerHeight - 190)}px; left:${row.right + 6}px` : '', onclick: e => e.stopPropagation() },
+      h('div', { class: 'popwhat' }, many ? `${nos.length} memories` : `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`),
+      item(nos.length === 2 ? `Swap ${String(nos[0]).padStart(2, '0')} and ${String(nos[1]).padStart(2, '0')}` : 'Swap with…',
+        () => { S.picked.clear(); S.sel = nos[0]; S.swap = { mode: 'swap', with: other }; ensure(nos[0]); }, nos.length > 2),
+      item('Move to…', () => { S.picked.clear(); S.sel = no; S.swap = { mode: 'move', with: no === 1 ? 2 : 1 }; ensure(no); }, nos.length > 1),
+      item(many ? `Export ${nos.length}…` : 'Export…', () => { S.exp = { pick: new Set(nos) }; }),
+      h('hr'),
+      h('button', { class: 'danger', onclick: go(() => { S.del = { pick: nos }; }) }, many ? `Delete ${nos.length}…` : 'Delete…')));
 }
 
 // ---------------------------------------------------------------- delete (back to an empty memory)
@@ -1316,13 +1340,13 @@ function render() {
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
-      S.picked.size ? selectionBar() : null,
       S.swap && S.sel !== 'sys' ? swapPanel() : null,
       S.exp ? exportPanel() : null,
       S.del ? deletePanel() : null,
       titleWithTabs(tabs), body)));
   // About: a small link at the bottom right of the window
   app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
+  if (S.menu != null) app.append(rowMenu());
   if (S.about) app.append(aboutPanel());
   app.querySelector('nav').scrollTop = navTop;
   app.querySelector('main').scrollTop = mainTop;
@@ -1339,6 +1363,7 @@ if (demo) {
   if (q.get('exp')) S.exp = { pick: new Set([1, 33]) };
   if (q.get('pick')) q.get('pick').split(',').forEach(n => S.picked.add(Number(n)));
   if (q.get('del')) S.del = { pick: [...S.picked] };
+  if (q.get('menu')) S.menu = Number(q.get('menu'));
   S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
   if (q.get('systab')) S.sysTab = q.get('systab');
   if (q.get('bank')) S.view[S.tab] = q.get('bank');
@@ -1363,6 +1388,7 @@ window.addEventListener('keydown', e => {
     if (S.edits.size && !S.demo) { S.confirm = true; render(); }
     return;
   }
+  if (e.key === 'Escape' && S.menu != null) { S.menu = null; render(); return; }
   if (e.key === 'Escape' && S.confirm) { S.confirm = false; render(); return; }
   if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
   const t = e.target;
