@@ -154,6 +154,9 @@ function idb(mode, fn) {
 }
 const savedDir = () => idb('readonly', st => st.get(DB.key)).catch(() => null);
 const saveDir = dir => idb('readwrite', st => st.put(dir, DB.key)).catch(() => {});
+// other handles kept the same way: 'root' (the ROLAND folder, for DATA + WAVE), 'backup' (where backups go)
+const savedHandle = k => idb('readonly', st => st.get(k)).catch(() => null);
+const saveHandle = (k, h) => idb('readwrite', st => st.put(h, k)).catch(() => {});
 
 async function openFolder() {
   let dir;
@@ -163,7 +166,11 @@ async function openFolder() {
     return;
   }
   const names = [dir.name];
+  const picked = dir;
   try { dir = await dir.getDirectoryHandle('DATA'); names.push('DATA'); } catch { /* picked DATA itself */ }
+  // the ROLAND folder (holds DATA and WAVE) is known only when it was picked, not DATA itself
+  S.root = picked !== dir ? picked : null;
+  saveHandle('root', S.root);
   await loadFolder(dir, names);
 }
 
@@ -283,6 +290,64 @@ async function save() {
     S.msg = `Save failed: ${err.message} (saved: ${done.join(", ") || "none"})`;
   }
   S.confirm = false;
+  render();
+}
+
+// ---------------------------------------------------------------- backup
+// Copies the unit's ROLAND folder (DATA and WAVE: settings and recordings) to a folder on the PC,
+// into a new folder named by date and time. The PC folder is picked once and remembered.
+const stamp = () => {
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+};
+async function allow(h) {
+  const o = { mode: 'readwrite' };
+  return (await h.queryPermission(o)) === 'granted' || (await h.requestPermission(o)) === 'granted';
+}
+async function backupTarget(pickAgain) {
+  let base = pickAgain ? null : S.backupDir ?? await savedHandle('backup');
+  if (base && !(await allow(base))) base = null;
+  if (!base) {
+    try {
+      base = await window.showDirectoryPicker({ id: 'rc505mk2-backup', mode: 'readwrite', startIn: 'documents' });
+    } catch { return null; }
+    saveHandle('backup', base);
+  }
+  S.backupDir = base;
+  return base;
+}
+async function copyDir(from, to, onFile) {
+  for await (const [name, h] of from.entries()) {
+    if (h.kind === 'directory') await copyDir(h, await to.getDirectoryHandle(name, { create: true }), onFile);
+    else {
+      const w = await (await to.getFileHandle(name, { create: true })).createWritable();
+      await w.write(await h.getFile());
+      await w.close();
+      onFile(name);
+    }
+  }
+}
+async function backup() {
+  if (!S.dir || S.busy) return;
+  // with the ROLAND folder, recordings (WAVE) are included; with only DATA, settings only
+  let src = S.root ?? await savedHandle('root');
+  if (src && !(await allow(src))) src = null;
+  const base = await backupTarget();
+  if (!base) return;
+  const name = `RC-505mkII ${stamp()}`;
+  S.busy = true;
+  let n = 0;
+  try {
+    const dest = await base.getDirectoryHandle(name, { create: true });
+    const tick = () => { n++; if (n % 20 === 0) { S.msg = `Backing up… ${n} files`; render(); } };
+    if (src) await copyDir(src, dest, tick);
+    else await copyDir(S.dir, await dest.getDirectoryHandle('DATA', { create: true }), tick);
+    S.msg = `Backed up ${n} files to ${base.name} › ${name}${src ? '' : ' (DATA only: pick the ROLAND folder to include recordings)'}`;
+    S.lastBackup = Date.now();
+  } catch (e) {
+    S.msg = `Backup failed after ${n} files: ${e.message}`;
+  }
+  S.busy = false;
   render();
 }
 
@@ -849,6 +914,11 @@ function render() {
       title: names ? 'Change folder' : 'Choose folder', 'aria-label': names ? 'Change folder' : 'Choose folder',
     }),
     h('span', { class: 'msg' }, S.msg),
+    // backup of the ROLAND folder to the PC (the folder is asked for the first time)
+    h('button', {
+      class: 'backup', onclick: backup, disabled: !S.dir || !!S.loading || !!S.busy,
+      title: 'Copy the RC-505mkII folder (settings and recordings) to a folder on this PC',
+    }, S.busy ? 'Backing up…' : 'Back up'),
     // gear: the system settings (press again to go back to the memory)
     S.sys ? h('button', {
       class: `iconbtn gear${S.sel === 'sys' ? ' sel' : ''}`, innerHTML: GEAR + (S.edits.has('sys') ? '<span class="dot"></span>' : ''),

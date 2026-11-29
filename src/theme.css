@@ -499,3 +499,5 @@ main { scrollbar-color: var(--line2) var(--bg); }
 .panel.about h4 { margin: 16px 0 6px; }
 .panel.about .actions { justify-content: flex-end; margin-top: 10px; }
 nav > button { flex: none; }
+
+header button.backup { width: 120px; }
