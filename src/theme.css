@@ -516,3 +516,14 @@ nav button.dropto { outline: 2px solid var(--bank); outline-offset: -2px; }
 .confirm .picklist label:hover { background: var(--fill); }
 .confirm .picklist label.on { color: var(--text); font-weight: 600; }
 .confirm .picklist input { margin: 0; accent-color: var(--bank); }
+
+/* memory list rows: checkbox + the memory */
+nav > .row { display: flex; align-items: center; gap: 2px; flex: none; }
+nav > .row > button { flex: 1; min-width: 0; }
+nav input.pick { width: 15px; height: 15px; margin: 0 2px 0 6px; flex: none; accent-color: var(--bank); cursor: pointer; opacity: .55; }
+nav > .row:hover input.pick, nav input.pick:checked { opacity: 1; }
+/* the bar for the picked memories */
+.selbar { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; padding: 8px 10px; border: 1px solid var(--bank); border-radius: 10px; background: var(--panel); }
+.selbar .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.selbar button { min-width: 0; padding: 0 14px; }
+.selbar button.danger { color: var(--on); }

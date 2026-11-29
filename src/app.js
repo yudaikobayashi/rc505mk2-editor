@@ -1,6 +1,7 @@
 
 // ---------------------------------------------------------------- state
 const S = {
+  picked: new Set(),  // memories ticked in the list
   sysTab: 'input',    // tab shown in the System settings
   dir: null,          // DATA folder handle
   mems: new Map(),    // no -> { cur: {name,text,doc}, other }
@@ -558,18 +559,15 @@ async function exportPatches(nos) {
   render();
 }
 function exportPanel() {
-  const pick = S.exp.pick;
-  const toggle = no => { if (pick.has(no)) pick.delete(no); else pick.add(no); render(); };
+  const nos = [...S.exp.pick].sort((x, y) => x - y);
   const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
   return h('div', { class: 'confirm' },
-    h('strong', {}, 'Export patches to a folder on this PC'),
-    h('div', { class: 'picklist' }, [...S.mems.keys()].map(no =>
-      h('label', { class: pick.has(no) ? 'on' : '' },
-        h('input', { type: 'checkbox', checked: pick.has(no), onchange: () => toggle(no) }), label(no)))),
+    h('strong', {}, `Export ${nos.length === 1 ? 'this patch' : `these ${nos.length} patches`} to a folder on this PC?`),
+    h('ul', {},
+      h('li', {}, nos.map(label).join(', ')),
+      h('li', {}, 'Each becomes a folder "NN name" with its settings and recordings; it can be loaded into any memory later.')),
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', disabled: !pick.size || !!S.busy || !!S.demo, onclick: () => exportPatches([...pick].sort((x, y) => x - y)) },
-        `Export (${pick.size})`),
-      h('button', { onclick: () => { pick.clear(); render(); } }, 'Clear'),
+      h('button', { class: 'primary', disabled: !nos.length || !!S.busy || !!S.demo, onclick: () => exportPatches(nos) }, 'Export'),
       h('button', { onclick: () => { S.exp = null; render(); } }, 'Cancel')));
 }
 
@@ -1013,8 +1011,6 @@ function titleRow() {
     nameIn,
     h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
     recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null,
-    h('button', { class: 'swapbtn', onclick: () => { S.swap = { with: S.sel === 1 ? 2 : 1 }; render(); }, disabled: !!S.demo }, 'Swap / Move…'),
-    h('button', { class: 'swapbtn', onclick: () => { S.exp = { pick: new Set([S.sel]) }; S.swap = null; render(); } }, 'Export…'),
     modeSwitch());
 }
 
@@ -1065,7 +1061,12 @@ function list() {
   return h('nav', {}, [...S.mems.keys()].map(no => {
     const n = nameOf(no).trimEnd();
     const unused = n === `Memory${String(no).padStart(2, '0')}`;
-    return h('button', {
+    // the checkbox picks memories for Swap / Move / Export / Delete (the bar above the content)
+    const box = h('input', {
+      type: 'checkbox', class: 'pick', checked: S.picked.has(no), disabled: !!S.demo, title: 'Select',
+      onchange: () => { if (S.picked.has(no)) S.picked.delete(no); else S.picked.add(no); S.swap = S.exp = S.del = null; render(); },
+    });
+    return h('div', { class: `row${S.picked.has(no) ? ' picked' : ''}` }, box, h('button', {
       draggable: !S.demo,
       ondragstart: e => { e.dataTransfer.setData('text/plain', String(no)); e.dataTransfer.effectAllowed = 'move'; },
       ondragover: e => { e.preventDefault(); e.currentTarget.classList.add('dropto'); },
@@ -1078,8 +1079,83 @@ function list() {
       class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
       onclick: () => { S.view = { ifx: null, tfx: null }; select(no); },
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
-    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null);
+    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null));
   }));
+}
+
+// The bar for the picked memories: what is picked, and what can be done with it.
+function selectionBar() {
+  const nos = [...S.picked].sort((x, y) => x - y);
+  const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
+  const go = f => () => { S.swap = S.exp = S.del = null; f(); render(); };
+  return h('div', { class: 'selbar' },
+    h('span', { class: 'what' }, `${nos.length} selected: `, nos.slice(0, 4).map(label).join(', '), nos.length > 4 ? ` and ${nos.length - 4} more` : ''),
+    h('button', { disabled: nos.length !== 2, title: 'Pick two memories', onclick: go(() => { S.sel = nos[0]; S.swap = { mode: 'swap', with: nos[1] }; ensure(nos[0]); }) }, 'Swap'),
+    h('button', { disabled: nos.length !== 1, title: 'Pick one memory', onclick: go(() => { S.sel = nos[0]; S.swap = { mode: 'move', with: nos[0] === 1 ? 2 : 1 }; ensure(nos[0]); }) }, 'Move…'),
+    h('button', { onclick: go(() => { S.exp = { pick: new Set(nos) }; }) }, 'Export'),
+    h('button', { class: 'danger', onclick: go(() => { S.del = { pick: nos }; }) }, 'Delete'),
+    h('button', { class: 'clear', title: 'Clear the selection', onclick: () => { S.picked.clear(); S.swap = S.exp = S.del = null; render(); } }, 'Clear'));
+}
+
+// ---------------------------------------------------------------- delete (back to an empty memory)
+// An empty memory is copied from one in the folder that was never saved (count 1-2, named
+// "MemoryNN"): untouched memories are identical apart from their name and number. Recordings
+// of the deleted memories are removed.
+async function emptyTemplate() {
+  for (const [no, q] of S.mems) {
+    if (q.cur.count > 2 || q.cur.title.trimEnd() !== `Memory${String(no).padStart(2, '0')}`) continue;
+    await ensure(no);
+    if (!hasRec(no) && !q.cur.bad) return q;
+  }
+  return null;
+}
+async function deleteMemories(nos) {
+  if (S.demo || S.busy) return;
+  for (const n of nos) await ensure(n);
+  const why = nos.some(n => S.edits.has(n)) ? 'Save or revert the changes in these memories first.'
+    : nos.map(n => pairOf(n)?.cur.bad).find(Boolean)
+    || (nos.some(hasRec) && !S.root ? 'These memories have recordings: open the ROLAND folder (not DATA) to delete them too.' : '');
+  if (why) { S.msg = why; return render(); }
+  const tpl = await emptyTemplate();
+  if (!tpl) { S.msg = 'No untouched memory in this folder to copy the empty state from.'; return render(); }
+  S.busy = true; S.msg = 'Deleting…'; render();
+  try {
+    const wave = nos.some(hasRec) ? await S.root.getDirectoryHandle('WAVE') : null;
+    for (const n of nos) {
+      const q = pairOf(n);
+      const name = `Memory${String(n).padStart(2, '0')}`.padEnd(12, ' ');
+      const edits = new Map([...'ABCDEFGHIJKL'].map((t, i) => [`mem/NAME|${t}`, name.charCodeAt(i)]));
+      const count = Math.max(q.cur.count, q.other?.count ?? 0) + 1;
+      const text = write(tpl.cur.text, tpl.cur.doc, edits, count).replace(/<mem id="\d+">/, `<mem id="${n - 1}">`);
+      if (checkFormat(text, parse(text), 'mem')) throw new Error(`memory ${n}: would not read back`);
+      if (wave) for (let t = 1; t <= 5; t++) {
+        const f = await wavFile(wave, n, t);
+        if (f.name) await f.dir.removeEntry(f.name);
+      }
+      await putFile(S.dir, q.other ? q.other.name : partnerName(q.cur.name), textToBytes(text));
+      S.mems.set(n, await readPair(S.dir, n)); await ensure(n);
+    }
+    S.msg = `Deleted ${nos.map(n => num3(n)).join(', ')}.`;
+    S.del = null; S.picked.clear();
+  } catch (e) {
+    S.msg = `Delete failed: ${e.message}. Check these memories (a backup restores them).`;
+  }
+  S.busy = false;
+  render();
+}
+function deletePanel() {
+  const nos = S.del.pick;
+  const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
+  const rec = nos.some(hasRec);
+  return h('div', { class: 'confirm' },
+    h('strong', {}, `Delete ${nos.length === 1 ? 'this memory' : `these ${nos.length} memories`}?`),
+    h('ul', {},
+      h('li', {}, nos.map(label).join(', ')),
+      h('li', {}, 'Each becomes an empty memory named MemoryNN.'),
+      rec ? h('li', {}, 'Their recordings (WAVE) are deleted too. This cannot be undone on the unit.') : null),
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', disabled: !!S.busy, onclick: () => deleteMemories(nos) }, 'Delete'),
+      h('button', { onclick: () => { S.del = null; render(); } }, 'Cancel')));
 }
 
 // About: what this is, where to read more, and the licenses
@@ -1240,8 +1316,10 @@ function render() {
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
+      S.picked.size ? selectionBar() : null,
       S.swap && S.sel !== 'sys' ? swapPanel() : null,
       S.exp ? exportPanel() : null,
+      S.del ? deletePanel() : null,
       titleWithTabs(tabs), body)));
   // About: a small link at the bottom right of the window
   app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
@@ -1259,6 +1337,8 @@ if (demo) {
   if (q.get('about')) S.about = true;
   if (q.get('swap')) S.swap = { with: Number(q.get('swap')), mode: q.get('swapmode') ?? 'swap' };
   if (q.get('exp')) S.exp = { pick: new Set([1, 33]) };
+  if (q.get('pick')) q.get('pick').split(',').forEach(n => S.picked.add(Number(n)));
+  if (q.get('del')) S.del = { pick: [...S.picked] };
   S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
   if (q.get('systab')) S.sysTab = q.get('systab');
   if (q.get('bank')) S.view[S.tab] = q.get('bank');
