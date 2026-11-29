@@ -1011,6 +1011,7 @@ function titleRow() {
     nameIn,
     h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
     recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null,
+    memActions(),
     modeSwitch());
 }
 
@@ -1075,7 +1076,6 @@ function list() {
       class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
       // click: open it; Ctrl+click: add to / take from the selection; Shift+click: select a range
       onclick: e => {
-        S.menu = null;
         if (e.ctrlKey || e.metaKey) {
           if (!S.picked.size) S.picked.add(S.sel);
           if (picked && S.picked.size > 1) S.picked.delete(no); else S.picked.add(no);
@@ -1091,34 +1091,29 @@ function list() {
         select(no);
       },
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
-    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null),
-    // "⋯": what can be done with this memory (or with the selected ones)
-    h('button', {
-      class: 'rowmenu', title: 'Swap, Move, Export, Delete', 'aria-label': 'Memory menu',
-      onclick: e => { e.stopPropagation(); S.menu = S.menu === no ? null : no; render(); },
-    }, '⋯'));
+    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null));
   }));
 }
 
-// The menu of a memory, next to its row. With several memories selected (Ctrl/Shift+click)
-// and this one among them, it acts on all of them.
-function rowMenu() {
-  const no = S.menu;
+// Swap / Move / Export / Delete for the open memory, always on its title line. With several
+// memories selected in the list (Ctrl/Shift+click) and the open one among them, they act on all.
+function memActions() {
+  const no = S.sel;
   const many = S.picked.size > 1 && S.picked.has(no);
   const nos = many ? [...S.picked].sort((x, y) => x - y) : [no];
-  const go = f => () => { S.menu = null; S.swap = S.exp = S.del = null; f(); render(); };
-  const item = (label, f, disabled) => h('button', { onclick: go(f), disabled }, label);
+  const go = f => () => { S.swap = S.exp = S.del = null; f(); render(); };
   const other = nos.length === 2 ? nos[1] : no === 1 ? 2 : 1;
-  const row = document.querySelector(`nav .row[data-no="${no}"]`)?.getBoundingClientRect();
-  return h('div', { class: 'menuclose', onclick: () => { S.menu = null; render(); } },
-    h('div', { class: 'rowpop', style: row ? `top:${Math.min(row.top, innerHeight - 190)}px; left:${row.right + 6}px` : '', onclick: e => e.stopPropagation() },
-      h('div', { class: 'popwhat' }, many ? `${nos.length} memories` : `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`),
-      item(nos.length === 2 ? `Swap ${String(nos[0]).padStart(2, '0')} and ${String(nos[1]).padStart(2, '0')}` : 'Swap with…',
-        () => { S.picked.clear(); S.sel = nos[0]; S.swap = { mode: 'swap', with: other }; ensure(nos[0]); }, nos.length > 2),
-      item('Move to…', () => { S.picked.clear(); S.sel = no; S.swap = { mode: 'move', with: no === 1 ? 2 : 1 }; ensure(no); }, nos.length > 1),
-      item(many ? `Export ${nos.length}…` : 'Export…', () => { S.exp = { pick: new Set(nos) }; }),
-      h('hr'),
-      h('button', { class: 'danger', onclick: go(() => { S.del = { pick: nos }; }) }, many ? `Delete ${nos.length}…` : 'Delete…')));
+  return h('div', { class: 'memacts' },
+    h('button', {
+      disabled: nos.length > 2, title: nos.length === 2 ? `Swap ${num3(nos[0])} and ${num3(nos[1])}` : 'Swap this memory with another',
+      onclick: go(() => { S.picked.clear(); S.sel = nos[0]; S.swap = { mode: 'swap', with: other }; }),
+    }, 'Swap'),
+    h('button', {
+      disabled: nos.length > 1, title: 'Move this memory to another number (the ones between shift by one)',
+      onclick: go(() => { S.swap = { mode: 'move', with: no === 1 ? 2 : 1 }; }),
+    }, 'Move'),
+    h('button', { title: 'Save to a folder on this PC', onclick: go(() => { S.exp = { pick: new Set(nos) }; }) }, many ? `Export ${nos.length}` : 'Export'),
+    h('button', { class: 'danger', title: 'Make empty', onclick: go(() => { S.del = { pick: nos }; }) }, many ? `Delete ${nos.length}` : 'Delete'));
 }
 
 // ---------------------------------------------------------------- delete (back to an empty memory)
@@ -1346,7 +1341,6 @@ function render() {
       titleWithTabs(tabs), body)));
   // About: a small link at the bottom right of the window
   app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
-  if (S.menu != null) app.append(rowMenu());
   if (S.about) app.append(aboutPanel());
   app.querySelector('nav').scrollTop = navTop;
   app.querySelector('main').scrollTop = mainTop;
@@ -1363,7 +1357,6 @@ if (demo) {
   if (q.get('exp')) S.exp = { pick: new Set([1, 33]) };
   if (q.get('pick')) q.get('pick').split(',').forEach(n => S.picked.add(Number(n)));
   if (q.get('del')) S.del = { pick: [...S.picked] };
-  if (q.get('menu')) S.menu = Number(q.get('menu'));
   S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
   if (q.get('systab')) S.sysTab = q.get('systab');
   if (q.get('bank')) S.view[S.tab] = q.get('bank');
@@ -1388,7 +1381,6 @@ window.addEventListener('keydown', e => {
     if (S.edits.size && !S.demo) { S.confirm = true; render(); }
     return;
   }
-  if (e.key === 'Escape' && S.menu != null) { S.menu = null; render(); return; }
   if (e.key === 'Escape' && S.confirm) { S.confirm = false; render(); return; }
   if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
   const t = e.target;

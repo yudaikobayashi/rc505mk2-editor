@@ -517,18 +517,12 @@ nav button.dropto { outline: 2px solid var(--bank); outline-offset: -2px; }
 .confirm .picklist label.on { color: var(--text); font-weight: 600; }
 .confirm .picklist input { margin: 0; accent-color: var(--bank); }
 
-/* memory list rows: the memory, and a "⋯" menu button (always on the open one, on hover for others) */
-nav > .row { position: relative; display: flex; align-items: center; flex: none; border-radius: 7px; }
-nav > .row > button:first-child { flex: 1; min-width: 0; padding-right: 34px; }
-nav > .row > button.rowmenu { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; min-width: 0; padding: 0; border: none; border-radius: 6px; background: none; color: var(--sub); font-size: 18px; line-height: 1; visibility: hidden; }
-nav > .row:hover > button.rowmenu, nav > .row.sel > button.rowmenu { visibility: visible; }
-nav > .row > button.rowmenu:hover { background: var(--fill-hover); color: var(--text); }
-nav > .row.picked > button:first-child { background: var(--fill-hover); }
-/* the menu next to the row */
-.menuclose { position: fixed; inset: 0; z-index: 20; }
-.rowpop { position: fixed; z-index: 21; min-width: 200px; padding: 6px; display: grid; gap: 2px; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; }
-.rowpop .popwhat { padding: 4px 10px 6px; font-size: 12.5px; color: var(--sub); white-space: nowrap; }
-.rowpop button { height: 32px; min-width: 0; justify-content: flex-start; text-align: left; border: none; background: none; padding: 0 10px; }
-.rowpop button:hover:not(:disabled) { background: var(--fill); }
-.rowpop button.danger { color: var(--on); }
-.rowpop hr { border: none; border-top: 1px solid var(--line); margin: 4px 2px; }
+/* memory list rows */
+nav > .row { display: flex; align-items: center; flex: none; border-radius: 7px; }
+nav > .row > button { flex: 1; min-width: 0; }
+nav > .row.picked > button { background: var(--fill-hover); }
+/* Swap / Move / Export / Delete on the title line */
+.title .memacts { display: flex; gap: 6px; margin-left: 20px; }
+.title .memacts button { min-width: 0; height: 36px; padding: 0 12px; }
+.title .memacts button.danger { color: var(--on); }
+.title .tabs { margin-left: auto; }
