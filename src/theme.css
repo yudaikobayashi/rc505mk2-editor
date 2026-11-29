@@ -504,3 +504,15 @@ header button.backup { width: 120px; }
 
 .title button.swapbtn { margin-left: 16px; min-width: 0; padding: 0 14px; }
 .confirm select.swapwith { width: 260px; margin-left: 6px; }
+
+.confirm .modepick { display: inline-flex; gap: 2px; padding: 2px; margin-right: 14px; border-radius: 7px; background: var(--fill); vertical-align: middle; }
+.confirm .modepick button { height: 28px; min-width: 0; padding: 0 12px; border: none; background: none; color: var(--sub); }
+.confirm .modepick button.sel { background: var(--panel); color: var(--text); }
+nav button.dropto { outline: 2px solid var(--bank); outline-offset: -2px; }
+
+.title button.swapbtn + button.swapbtn { margin-left: 6px; }
+.confirm .picklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 10px; margin: 10px 0 12px; max-height: 260px; overflow: auto; }
+.confirm .picklist label { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.confirm .picklist label:hover { background: var(--fill); }
+.confirm .picklist label.on { color: var(--text); font-weight: 600; }
+.confirm .picklist input { margin: 0; accent-color: var(--bank); }

@@ -387,12 +387,85 @@ async function swapMemories(a, b) {
   S.busy = false;
   render();
 }
+// ---------------------------------------------------------------- move (insert and shift)
+// Moving 05 to 12 puts 05 at 12 and moves 06-12 up by one (and the other way round when moving down).
+// It is a reordering of the range: dest -> src for every memory in it.
+function moveOrder(from, to) {
+  const map = new Map();
+  if (from < to) { for (let k = from; k < to; k++) map.set(k, k + 1); }
+  else { for (let k = to + 1; k <= from; k++) map.set(k, k - 1); }
+  map.set(to, from);
+  return map; // dest -> src
+}
+function rearrangeCheck(map) {
+  if (S.demo) return 'Preview: read-only.';
+  const nos = [...map.keys()];
+  if (nos.length < 2) return 'Pick another memory.';
+  if (nos.some(n => S.edits.has(n))) return 'Save or revert the changes in these memories first.';
+  const bad = nos.map(n => pairOf(n)?.cur.bad).find(Boolean);
+  if (bad) return bad;
+  return '';
+}
+async function rearrange(map, done) {
+  const nos = [...map.keys()];
+  for (const n of nos) await ensure(n);
+  const why = rearrangeCheck(map) || (nos.some(hasRec) && !S.root ? 'These memories have recordings: open the ROLAND folder (not DATA) to move them too.' : '');
+  if (why) { S.msg = why; return render(); }
+  S.busy = true; S.msg = 'Moving…'; render();
+  const next = p => Math.max(p.cur.count, p.other?.count ?? 0) + 1;
+  const texts = new Map();
+  try {
+    for (const [dest, src] of map) {
+      const t = retarget(pairOf(src), dest, next(pairOf(dest)));
+      if (checkFormat(t, parse(t), 'mem')) throw new Error(`memory ${dest}: would not read back`);
+      texts.set(dest, t);
+    }
+    if (nos.some(hasRec)) await rearrangeWave(map);
+    const target = q => (q.other ? q.other.name : partnerName(q.cur.name));
+    for (const [dest, t] of texts) await putFile(S.dir, target(pairOf(dest)), textToBytes(t));
+    for (const n of nos) { S.mems.set(n, await readPair(S.dir, n)); await ensure(n); }
+    S.msg = done;
+    S.swap = null;
+  } catch (e) {
+    S.msg = `Move failed: ${e.message}. Check these memories (a backup restores them).`;
+  }
+  S.busy = false;
+  render();
+}
+// recordings: copy every one involved to WAVE/_move first, then write each into its new place
+async function rearrangeWave(map) {
+  const wave = await S.root.getDirectoryHandle('WAVE', { create: true });
+  const tmp = await wave.getDirectoryHandle('_move', { create: true });
+  const had = new Map(); // src no -> [tracks with a file]
+  for (const src of new Set(map.values())) {
+    const ts = [];
+    for (let t = 1; t <= 5; t++) {
+      const f = await wavFile(wave, src, t);
+      if (f.name) { await putFile(tmp, `${num3(src)}_${t}.WAV`, await (await f.dir.getFileHandle(f.name)).getFile()); ts.push(t); }
+    }
+    had.set(src, ts);
+  }
+  for (const [dest, src] of map) {
+    for (let t = 1; t <= 5; t++) {
+      const name = `${num3(dest)}_${t}.WAV`;
+      const cur = await wavFile(wave, dest, t);
+      if (had.get(src).includes(t)) {
+        const d = cur.dir ?? await wave.getDirectoryHandle(`${num3(dest)}_${t}`, { create: true });
+        await putFile(d, name, await (await tmp.getFileHandle(`${num3(src)}_${t}.WAV`)).getFile());
+      } else if (cur.name) await cur.dir.removeEntry(name);
+    }
+  }
+  await wave.removeEntry('_move', { recursive: true });
+}
+
 function swapPanel() {
-  const a = S.sel, b = S.swap.with;
-  const why = swapCheck(a, b);
+  const a = S.sel, b = S.swap.with, move = S.swap.mode === 'move';
   const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
+  if (move) return movePanel(a, b, label);
+  const why = swapCheck(a, b);
   const rec = hasRec(a) || hasRec(b);
   return h('div', { class: 'confirm' },
+    modePick(),
     h('strong', {}, `Swap ${label(a)} with`), ' ',
     h('select', { class: 'swapwith', onchange: e => { S.swap.with = Number(e.target.value); render(); } },
       [...S.mems.keys()].map(no => h('option', { value: no, selected: no === b, disabled: no === a }, label(no)))),
@@ -403,6 +476,101 @@ function swapPanel() {
     h('div', { class: 'actions' },
       h('button', { class: 'primary', disabled: !!why || !!S.busy, onclick: () => swapMemories(a, b) }, 'Swap'),
       h('button', { onclick: () => { S.swap = null; render(); } }, 'Cancel')));
+}
+function modePick() {
+  return h('div', { class: 'modepick' }, [['swap', 'Swap'], ['move', 'Move']].map(([m, l]) =>
+    h('button', { class: (S.swap.mode ?? 'swap') === m ? 'sel' : '', onclick: () => { S.swap.mode = m; render(); } }, l)));
+}
+function movePanel(a, b, label) {
+  const map = moveOrder(a, b);
+  const why = a === b ? 'Pick another memory.' : rearrangeCheck(map);
+  const rec = [...map.keys()].some(hasRec);
+  const lo = Math.min(a, b), hi = Math.max(a, b);
+  const shift = a < b ? `${num3(a + 1)}-${num3(b)} move up by one` : `${num3(b)}-${num3(a - 1)} move down by one`;
+  return h('div', { class: 'confirm' },
+    modePick(),
+    h('strong', {}, `Move ${label(a)} to`), ' ',
+    h('select', { class: 'swapwith', onchange: e => { S.swap.with = Number(e.target.value); render(); } },
+      [...S.mems.keys()].map(no => h('option', { value: no, selected: no === b, disabled: no === a }, label(no)))),
+    a === b ? null : h('ul', {},
+      h('li', {}, `${label(a)} becomes memory ${num3(b)}; ${shift} (memories ${num3(lo)}-${num3(hi)} are rewritten).`),
+      rec ? h('li', {}, 'Recordings move with them (WAVE). This cannot be undone on the unit.') : null),
+    why ? h('p', { class: 'note' }, why) : null,
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', disabled: !!why || !!S.busy, onclick: () => rearrange(map, `Moved ${num3(a)} to ${num3(b)}.`) }, 'Move'),
+      h('button', { onclick: () => { S.swap = null; render(); } }, 'Cancel')));
+}
+
+// ---------------------------------------------------------------- export patches
+// Each chosen memory goes to the PC as a folder "<NN> <name>" holding MEMORY.RC0 (its current
+// settings file as it is), TRACK1-5.WAV (its recordings) and patch.json. The PC folder is asked
+// for once and remembered. They can be loaded into any memory later.
+const safeName = n => n.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Memory';
+async function uniqueDir(base, name) {
+  for (let i = 1; ; i++) {
+    const n = i === 1 ? name : `${name} (${i})`;
+    try { await base.getDirectoryHandle(n); } catch (e) {
+      if (e.name === 'NotFoundError') return base.getDirectoryHandle(n, { create: true });
+      throw e;
+    }
+  }
+}
+async function exportPatches(nos) {
+  if (!S.dir || S.busy || !nos.length) return;
+  let base = S.libDir ?? await savedHandle('library');
+  if (base && !(await allow(base))) base = null;
+  if (!base) {
+    try { base = await window.showDirectoryPicker({ id: 'rc505mk2-library', mode: 'readwrite', startIn: 'documents' }); }
+    catch { return; }
+    saveHandle('library', base);
+  }
+  S.libDir = base;
+  S.busy = true;
+  let done = 0, noRec = 0;
+  try {
+    const wave = S.root ? await S.root.getDirectoryHandle('WAVE').catch(() => null) : null;
+    for (const no of nos) {
+      await ensure(no);
+      if (S.edits.has(no)) throw new Error(`memory ${no} has unsaved changes`);
+      const name = nameOf(no).trimEnd();
+      const d = await uniqueDir(base, `${String(no).padStart(2, '0')} ${safeName(name)}`);
+      await putFile(d, 'MEMORY.RC0', textToBytes(pairOf(no).cur.text));
+      const tracks = [];
+      if (hasRec(no)) {
+        if (!wave) noRec++;
+        else for (let t = 1; t <= 5; t++) {
+          const f = await wavFile(wave, no, t);
+          if (f.name) { await putFile(d, `TRACK${t}.WAV`, await (await f.dir.getFileHandle(f.name)).getFile()); tracks.push(t); }
+        }
+      }
+      await putFile(d, 'patch.json', new TextEncoder().encode(JSON.stringify(
+        { app: 'rc505mk2-editor', version: VERSION, memory: no, name, tracks, exported: new Date().toISOString() }, null, 2)));
+      done++;
+      S.msg = `Exporting… ${done} / ${nos.length}`; render();
+    }
+    S.msg = `Exported ${done} patch${done === 1 ? '' : 'es'} to ${base.name}` +
+      (noRec ? ` (${noRec} without recordings: open the ROLAND folder to include them)` : '');
+    S.exp = null;
+  } catch (e) {
+    S.msg = `Export failed after ${done}: ${e.message}`;
+  }
+  S.busy = false;
+  render();
+}
+function exportPanel() {
+  const pick = S.exp.pick;
+  const toggle = no => { if (pick.has(no)) pick.delete(no); else pick.add(no); render(); };
+  const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
+  return h('div', { class: 'confirm' },
+    h('strong', {}, 'Export patches to a folder on this PC'),
+    h('div', { class: 'picklist' }, [...S.mems.keys()].map(no =>
+      h('label', { class: pick.has(no) ? 'on' : '' },
+        h('input', { type: 'checkbox', checked: pick.has(no), onchange: () => toggle(no) }), label(no)))),
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', disabled: !pick.size || !!S.busy || !!S.demo, onclick: () => exportPatches([...pick].sort((x, y) => x - y)) },
+        `Export (${pick.size})`),
+      h('button', { onclick: () => { pick.clear(); render(); } }, 'Clear'),
+      h('button', { onclick: () => { S.exp = null; render(); } }, 'Cancel')));
 }
 
 // ---------------------------------------------------------------- backup
@@ -845,7 +1013,8 @@ function titleRow() {
     nameIn,
     h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
     recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null,
-    h('button', { class: 'swapbtn', onclick: () => { S.swap = { with: S.sel === 1 ? 2 : 1 }; render(); }, disabled: !!S.demo }, 'Swap…'),
+    h('button', { class: 'swapbtn', onclick: () => { S.swap = { with: S.sel === 1 ? 2 : 1 }; render(); }, disabled: !!S.demo }, 'Swap / Move…'),
+    h('button', { class: 'swapbtn', onclick: () => { S.exp = { pick: new Set([S.sel]) }; S.swap = null; render(); } }, 'Export…'),
     modeSwitch());
 }
 
@@ -897,6 +1066,15 @@ function list() {
     const n = nameOf(no).trimEnd();
     const unused = n === `Memory${String(no).padStart(2, '0')}`;
     return h('button', {
+      draggable: !S.demo,
+      ondragstart: e => { e.dataTransfer.setData('text/plain', String(no)); e.dataTransfer.effectAllowed = 'move'; },
+      ondragover: e => { e.preventDefault(); e.currentTarget.classList.add('dropto'); },
+      ondragleave: e => e.currentTarget.classList.remove('dropto'),
+      ondrop: e => {
+        e.preventDefault();
+        const from = Number(e.dataTransfer.getData('text/plain'));
+        if (from && from !== no) { S.swap = { mode: 'move', with: no }; select(from); }
+      },
       class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
       onclick: () => { S.view = { ifx: null, tfx: null }; select(no); },
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
@@ -1026,12 +1204,12 @@ function render() {
       class: 'iconbtn', onclick: openFolder, disabled: !!S.loading, innerHTML: FOLDER,
       title: names ? 'Change folder' : 'Choose folder', 'aria-label': names ? 'Change folder' : 'Choose folder',
     }),
-    h('span', { class: 'msg' }, S.msg),
-    // backup of the ROLAND folder to the PC (the folder is asked for the first time)
+    // backup of the opened folder to the PC, next to the folder it copies (asks for the PC folder the first time)
     h('button', {
       class: 'backup', onclick: backup, disabled: !S.dir || !!S.loading || !!S.busy,
       title: 'Copy the RC-505mkII folder (settings and recordings) to a folder on this PC',
     }, S.busy ? 'Backing up…' : 'Back up'),
+    h('span', { class: 'msg' }, S.msg),
     // gear: the system settings (press again to go back to the memory)
     S.sys ? h('button', {
       class: `iconbtn gear${S.sel === 'sys' ? ' sel' : ''}`, innerHTML: GEAR + (S.edits.has('sys') ? '<span class="dot"></span>' : ''),
@@ -1063,6 +1241,7 @@ function render() {
     h('main', {},
       S.confirm ? confirmPanel() : null,
       S.swap && S.sel !== 'sys' ? swapPanel() : null,
+      S.exp ? exportPanel() : null,
       titleWithTabs(tabs), body)));
   // About: a small link at the bottom right of the window
   app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
@@ -1078,7 +1257,8 @@ if (demo) {
   S.tab = q.get('tab') ?? 'ifx';
   if (q.get('mode')) { S.mode = q.get('mode') === 'light' ? 'light' : 'dark'; applyMode(S.mode); }
   if (q.get('about')) S.about = true;
-  if (q.get('swap')) S.swap = { with: Number(q.get('swap')) };
+  if (q.get('swap')) S.swap = { with: Number(q.get('swap')), mode: q.get('swapmode') ?? 'swap' };
+  if (q.get('exp')) S.exp = { pick: new Set([1, 33]) };
   S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
   if (q.get('systab')) S.sysTab = q.get('systab');
   if (q.get('bank')) S.view[S.tab] = q.get('bank');
