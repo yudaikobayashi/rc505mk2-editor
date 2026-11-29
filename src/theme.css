@@ -501,3 +501,6 @@ main { scrollbar-color: var(--line2) var(--bg); }
 nav > button { flex: none; }
 
 header button.backup { width: 120px; }
+
+.title button.swapbtn { margin-left: 16px; min-width: 0; padding: 0 14px; }
+.confirm select.swapwith { width: 260px; margin-left: 6px; }

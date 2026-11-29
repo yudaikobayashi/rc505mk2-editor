@@ -293,6 +293,118 @@ async function save() {
   render();
 }
 
+// ---------------------------------------------------------------- swap two memories
+// Settings: each memory's current text goes into the other's spare copy (A/B) with the next count,
+// and its header <mem id="n-1"> is set to the new number (the file names the memory by number).
+// Recordings: WAVE/nnn_t/nnn_t.WAV (t = track 1-5) carry the number in the folder and the file
+// name, so they are exchanged too. That needs the ROLAND folder, and cannot be undone by A/B.
+const num3 = n => String(n).padStart(3, '0');
+const hasRec = no => [1, 2, 3, 4, 5].some(t => orig(no, `mem/TRACK${t}|W`));
+function swapCheck(a, b) {
+  if (S.demo) return 'Preview: read-only.';
+  if (a === b) return 'Pick another memory.';
+  if (S.edits.has(a) || S.edits.has(b)) return 'Save or revert the changes in these memories first.';
+  if (pairOf(a)?.cur.bad || pairOf(b)?.cur.bad) return pairOf(a)?.cur.bad || pairOf(b)?.cur.bad;
+  if ((hasRec(a) || hasRec(b)) && !S.root) return 'These memories have recordings: open the ROLAND folder (not DATA) to move them too.';
+  return '';
+}
+function retarget(p, no, count) {
+  // set the count with the old positions, then the header number (its length may change)
+  const text = write(p.cur.text, p.cur.doc, new Map(), count);
+  const out = text.replace(/<mem id="\d+">/, `<mem id="${no - 1}">`);
+  if (out === text && !text.includes(`<mem id="${no - 1}">`)) throw new Error('no <mem id> in the file');
+  return out;
+}
+async function wavFile(wave, no, t) {
+  try {
+    const d = await wave.getDirectoryHandle(`${num3(no)}_${t}`);
+    const names = [];
+    for await (const [n] of d.entries()) names.push(n);
+    const extra = names.filter(n => n !== `${num3(no)}_${t}.WAV`);
+    if (extra.length) throw new Error(`unexpected file in WAVE/${num3(no)}_${t}: ${extra[0]}`);
+    return names.length ? { dir: d, name: names[0] } : { dir: d, name: null };
+  } catch (e) {
+    if (e.name === 'NotFoundError') return { dir: null, name: null };
+    throw e;
+  }
+}
+async function putFile(dir, name, blob) {
+  const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  await w.write(blob);
+  await w.close();
+}
+async function swapWave(a, b) {
+  const wave = await S.root.getDirectoryHandle('WAVE', { create: true });
+  for (let t = 1; t <= 5; t++) {
+    const A = await wavFile(wave, a, t), B = await wavFile(wave, b, t);
+    if (!A.name && !B.name) continue;
+    const dirA = A.dir ?? await wave.getDirectoryHandle(`${num3(a)}_${t}`, { create: true });
+    const dirB = B.dir ?? await wave.getDirectoryHandle(`${num3(b)}_${t}`, { create: true });
+    const nameA = `${num3(a)}_${t}.WAV`, nameB = `${num3(b)}_${t}.WAV`;
+    const tmp = `${nameA}.swap`;
+    // 1. keep A's recording aside (in B's folder), 2. B's -> A, 3. kept A's -> B
+    if (A.name) await putFile(dirB, tmp, await (await dirA.getFileHandle(nameA)).getFile());
+    if (B.name) await putFile(dirA, nameA, await (await dirB.getFileHandle(nameB)).getFile());
+    else if (A.name) await dirA.removeEntry(nameA);
+    if (A.name) {
+      await putFile(dirB, nameB, await (await dirB.getFileHandle(tmp)).getFile());
+      await dirB.removeEntry(tmp);
+    } else if (B.name) await dirB.removeEntry(nameB);
+  }
+}
+async function swapMemories(a, b) {
+  const why = swapCheck(a, b);
+  if (why) { S.msg = why; return render(); }
+  S.busy = true; S.msg = `Swapping ${num3(a)} and ${num3(b)}…`; render();
+  try {
+    await ensure(a); await ensure(b);
+    const pa = pairOf(a), pb = pairOf(b);
+    const next = p => Math.max(p.cur.count, p.other?.count ?? 0) + 1;
+    const toB = retarget(pa, b, next(pb)), toA = retarget(pb, a, next(pa));
+    for (const [txt, no] of [[toB, b], [toA, a]]) {
+      const d = parse(txt);
+      if (checkFormat(txt, d, 'mem')) throw new Error(`memory ${no}: would not read back`);
+    }
+    // recordings first (the slow part); if the settings then fail to write, swap the recordings
+    // back (exchanging is its own undo) so settings and recordings stay together
+    const wave = hasRec(a) || hasRec(b);
+    if (wave) await swapWave(a, b);
+    const target = p => (p.other ? p.other.name : partnerName(p.cur.name));
+    try {
+      await putFile(S.dir, target(pb), textToBytes(toB));
+      await putFile(S.dir, target(pa), textToBytes(toA));
+    } catch (e) {
+      if (wave) await swapWave(a, b);
+      throw e;
+    }
+    S.mems.set(a, await readPair(S.dir, a)); S.mems.set(b, await readPair(S.dir, b));
+    await ensure(a); await ensure(b);
+    S.msg = `Swapped ${num3(a)} and ${num3(b)}.`;
+    S.swap = null;
+  } catch (e) {
+    S.msg = `Swap failed: ${e.message}. Check both memories (a backup restores them).`;
+  }
+  S.busy = false;
+  render();
+}
+function swapPanel() {
+  const a = S.sel, b = S.swap.with;
+  const why = swapCheck(a, b);
+  const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
+  const rec = hasRec(a) || hasRec(b);
+  return h('div', { class: 'confirm' },
+    h('strong', {}, `Swap ${label(a)} with`), ' ',
+    h('select', { class: 'swapwith', onchange: e => { S.swap.with = Number(e.target.value); render(); } },
+      [...S.mems.keys()].map(no => h('option', { value: no, selected: no === b, disabled: no === a }, label(no)))),
+    h('ul', {},
+      h('li', {}, `Settings: ${label(a)} becomes memory ${num3(b)}, ${label(b)} becomes memory ${num3(a)}.`),
+      rec ? h('li', {}, 'Recordings move with them (WAVE). This cannot be undone on the unit.') : null),
+    why ? h('p', { class: 'note' }, why) : null,
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', disabled: !!why || !!S.busy, onclick: () => swapMemories(a, b) }, 'Swap'),
+      h('button', { onclick: () => { S.swap = null; render(); } }, 'Cancel')));
+}
+
 // ---------------------------------------------------------------- backup
 // Copies the unit's ROLAND folder (DATA and WAVE: settings and recordings) to a folder on the PC,
 // into a new folder named by date and time. The PC folder is picked once and remembered.
@@ -733,6 +845,7 @@ function titleRow() {
     nameIn,
     h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
     recorded ? h('span', { class: 'note' }, 'Has recorded phrases') : null,
+    h('button', { class: 'swapbtn', onclick: () => { S.swap = { with: S.sel === 1 ? 2 : 1 }; render(); }, disabled: !!S.demo }, 'Swap…'),
     modeSwitch());
 }
 
@@ -949,6 +1062,7 @@ function render() {
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
       S.confirm ? confirmPanel() : null,
+      S.swap && S.sel !== 'sys' ? swapPanel() : null,
       titleWithTabs(tabs), body)));
   // About: a small link at the bottom right of the window
   app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
@@ -964,6 +1078,7 @@ if (demo) {
   S.tab = q.get('tab') ?? 'ifx';
   if (q.get('mode')) { S.mode = q.get('mode') === 'light' ? 'light' : 'dark'; applyMode(S.mode); }
   if (q.get('about')) S.about = true;
+  if (q.get('swap')) S.swap = { with: Number(q.get('swap')) };
   S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
   if (q.get('systab')) S.sysTab = q.get('systab');
   if (q.get('bank')) S.view[S.tab] = q.get('bank');
