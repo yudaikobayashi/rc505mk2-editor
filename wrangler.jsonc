@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rc505mk2-editor",
+  "compatibility_date": "2025-09-01",
+  // Static site only: Cloudflare serves ./dist (made by tools/build.mjs), no Worker code
+  "assets": {
+    "directory": "./dist"
+  }
+}
