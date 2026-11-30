@@ -49,7 +49,7 @@ const ctx = vm.createContext({ document: stub(), window: { addEventListener() {}
 for (const f of ['fxdefs', 'guide', 'rc0', 'enc', 'sysdefs', 'app']) vm.runInContext(fs.readFileSync(`src/${f}.js`, 'utf8'), ctx, { filename: f });
 
 ctx.__root = dirHandle(src); ctx.__data = dirHandle(path.join(src, 'DATA')); ctx.__out = dirHandle(out);
-await vm.runInContext(`(S.root = __root, S.dir = __data, S.backupDir = __out, backup())`, ctx);
+await vm.runInContext(`(S.root = __root, S.dir = __data, backup(__out))`, ctx);
 const made = fs.readdirSync(out);
 console.log(vm.runInContext('S.msg', ctx), made);
 assert.equal(made.length, 1);

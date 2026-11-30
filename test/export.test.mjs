@@ -1,5 +1,5 @@
 // node test/export.test.mjs <DATA folder>: exporting memories writes one folder per patch
-// (MEMORY.RC0 as it is, TRACKn.WAV, patch.json). Uses a temporary ROLAND folder with stand-in WAV files.
+// (MEMORY.RC0 as it is, TRACKn.WAV). Uses a temporary ROLAND folder with stand-in WAV files.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,8 +63,7 @@ const cur33 = vm.runInContext('S.mems.get(33).cur.text', ctx);
 assert.equal(fs.readFileSync(path.join(d33, 'MEMORY.RC0'), 'latin1'), cur33);
 assert.equal(fs.readFileSync(path.join(d33, 'TRACK1.WAV'))[0], 0x31);
 assert.equal(fs.readFileSync(path.join(d33, 'TRACK3.WAV'))[0], 0x33);
-const meta = JSON.parse(fs.readFileSync(path.join(d33, 'patch.json'), 'utf8'));
-assert.equal(meta.memory, 33); assert.deepEqual(meta.tracks, [1, 3]);
+assert.deepEqual(fs.readdirSync(d33).sort(), ['MEMORY.RC0', 'TRACK1.WAV', 'TRACK3.WAV']);
 // a second export of the same memory does not overwrite: it gets " (2)"
 await vm.runInContext('exportPatches([33])', ctx);
 assert.ok(fs.readdirSync(lib).some(n => n.endsWith(' (2)')));

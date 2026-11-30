@@ -114,10 +114,23 @@ function fieldHash(doc) {
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return h.toString(16);
 }
+// The hash is slow (~50 ms a file); once one file has passed, the others are compared with its
+// field names directly, which is much faster.
+const knownKeys = {};
+function sameKeys(doc, kind) {
+  const k = knownKeys[kind];
+  if (!k) return false;
+  let i = 0;
+  for (const key of doc.fields.keys()) if (key !== k[i++]) return false;
+  return i === k.length;
+}
 function checkFormat(text, doc, kind) {
   const f = FORMAT[kind];
-  if (!text.slice(0, 200).includes(FORMAT.header) || doc.fields.size !== f.n || fieldHash(doc) !== f.hash)
+  if (!text.slice(0, 200).includes(FORMAT.header) || doc.fields.size !== f.n)
     return 'Unknown file format (different firmware?): shown read-only, nothing is saved.';
+  if (sameKeys(doc, kind)) return '';
+  if (fieldHash(doc) !== f.hash) return 'Unknown file format (different firmware?): shown read-only, nothing is saved.';
+  knownKeys[kind] = [...doc.fields.keys()];
   return '';
 }
 
@@ -137,7 +150,7 @@ async function select(no) {
   if (S.sel === no) render();
 }
 
-// The last folder is kept in IndexedDB, so the next visit can reopen it.
+// The last folder is kept in IndexedDB, so the next visit's folder dialog starts there.
 // A browser cannot open a folder from a typed path; it needs one pick first.
 const DB = { name: 'rc505mk2-editor', store: 'handles', key: 'dir' };
 function idb(mode, fn) {
@@ -172,19 +185,10 @@ async function openFolder() {
   // the ROLAND folder (holds DATA and WAVE) is known only when it was picked, not DATA itself
   S.root = picked !== dir ? picked : null;
   saveHandle('root', S.root);
+  // next time the dialog opens in the folder picked now (ROLAND), so "Select folder" is one click
+  S.saved = picked;
+  saveDir(picked);
   await loadFolder(dir, names);
-}
-
-// Reopen the folder from the last visit (asks for access when the browser needs it).
-async function reopen() {
-  const dir = S.saved;
-  if (!dir) return openFolder();
-  const opts = { mode: 'readwrite' };
-  if ((await dir.queryPermission(opts)) !== 'granted' && (await dir.requestPermission(opts)) !== 'granted') {
-    S.msg = 'No access to the folder.';
-    return render();
-  }
-  await loadFolder(dir);
 }
 
 async function loadFolder(dir, names) {
@@ -193,9 +197,7 @@ async function loadFolder(dir, names) {
     return render();
   }
   // folder names shown as a path (a browser does not give the full path, only the names it opened)
-  if (names) { S.path = names; store.set('rc505mk2-path', JSON.stringify(names)); }
-  S.saved = dir;
-  saveDir(dir);
+  if (names) S.path = names;
   S.dir = dir;
   S.mems.clear();
   S.edits.clear();
@@ -225,7 +227,7 @@ async function loadFolder(dir, names) {
 async function openDemo(base) {
   S.path = base.split('/').filter(Boolean).slice(-2);
   S.loading = true;
-  S.msg = 'Loading...';
+  S.msg = 'Loading…';
   render();
   // ten memories at a time: the small local server drops connections when asked for all at once
   const one = async i => {
@@ -289,9 +291,9 @@ async function save() {
       await ensure(no);
       done.push(target);
     }
-    S.msg = `Saved: ${done.join(", ")}`;
+    S.msg = 'Saved.';
   } catch (err) {
-    S.msg = `Save failed: ${err.message} (saved: ${done.join(", ") || "none"})`;
+    S.msg = `Save failed: ${err.message}.` + (done.length ? ` ${done.length} of the files were saved.` : ' Nothing was saved.');
   }
   S.confirm = false;
   render();
@@ -299,10 +301,11 @@ async function save() {
 
 // ---------------------------------------------------------------- swap two memories
 // Settings: each memory's current text goes into the other's spare copy (A/B) with the next count,
-// and its header <mem id="n-1"> is set to the new number (the file names the memory by number).
+// and its number (n-1) is set in <mem id>, <ifx id> and <tfx id> (see setMemNo).
 // Recordings: WAVE/nnn_t/nnn_t.WAV (t = track 1-5) carry the number in the folder and the file
 // name, so they are exchanged too. That needs the ROLAND folder, and cannot be undone by A/B.
 const num3 = n => String(n).padStart(3, '0');
+const num2 = n => String(n).padStart(2, '0'); // in messages, as in the list
 const hasRec = no => [1, 2, 3, 4, 5].some(t => orig(no, `mem/TRACK${t}|W`));
 function swapCheck(a, b) {
   if (S.demo) return 'Preview: read-only.';
@@ -312,12 +315,17 @@ function swapCheck(a, b) {
   if ((hasRec(a) || hasRec(b)) && !S.root) return 'These memories have recordings: open the ROLAND folder (not DATA) to move them too.';
   return '';
 }
-function retarget(p, no, count) {
-  // set the count with the old positions, then the header number (its length may change)
-  const text = write(p.cur.text, p.cur.doc, new Map(), count);
-  const out = text.replace(/<mem id="\d+">/, `<mem id="${no - 1}">`);
-  if (out === text && !text.includes(`<mem id="${no - 1}">`)) throw new Error('no <mem id> in the file');
+// A memory file carries its number (n-1) three times: <mem id>, <ifx id> and <tfx id>. All three
+// are set (at first only <mem id> was: moved memories kept their old number in the other two).
+function setMemNo(text, no) {
+  let n = 0;
+  const out = text.replace(/<(mem|ifx|tfx) id="\d+">/g, (_, tag) => { n++; return `<${tag} id="${no - 1}">`; });
+  if (n !== 3) throw new Error(`expected 3 memory numbers in the file, found ${n}`);
   return out;
+}
+function retarget(p, no, count) {
+  // set the count with the old positions, then the number (its length may change)
+  return setMemNo(write(p.cur.text, p.cur.doc, new Map(), count), no);
 }
 async function wavFile(wave, no, t) {
   try {
@@ -359,7 +367,7 @@ async function swapWave(a, b) {
 async function swapMemories(a, b) {
   const why = swapCheck(a, b);
   if (why) { S.msg = why; return render(); }
-  S.busy = true; S.msg = `Swapping ${num3(a)} and ${num3(b)}…`; render();
+  S.busy = true; S.msg = 'Swapping…'; render();
   try {
     await ensure(a); await ensure(b);
     const pa = pairOf(a), pb = pairOf(b);
@@ -383,10 +391,10 @@ async function swapMemories(a, b) {
     }
     S.mems.set(a, await readPair(S.dir, a)); S.mems.set(b, await readPair(S.dir, b));
     await ensure(a); await ensure(b);
-    S.msg = `Swapped ${num3(a)} and ${num3(b)}.`;
+    S.msg = `Swapped ${num2(a)} and ${num2(b)}.`;
     S.swap = null;
   } catch (e) {
-    S.msg = `Swap failed: ${e.message}. Check both memories (a backup restores them).`;
+    S.msg = `Swap failed: ${e.message}. Restore from a backup if they look wrong.`;
   }
   S.busy = false;
   render();
@@ -412,53 +420,86 @@ function rearrangeCheck(map) {
 }
 async function rearrange(map, done) {
   const nos = [...map.keys()];
-  for (const n of nos) await ensure(n);
-  const why = rearrangeCheck(map) || (nos.some(hasRec) && !S.root ? 'These memories have recordings: open the ROLAND folder (not DATA) to move them too.' : '');
-  if (why) { S.msg = why; return render(); }
   S.busy = true; S.msg = 'Moving…'; render();
+  // read them all at once (not one after another)
+  try { await Promise.all(nos.map(n => ensure(n))); } catch (e) { S.busy = false; S.msg = `Move failed: ${e.message}`; return render(); }
+  const why = rearrangeCheck(map) || (nos.some(hasRec) && !S.root ? 'These memories have recordings: open the ROLAND folder (not DATA) to move them too.' : '');
+  if (why) { S.busy = false; S.msg = why; return render(); }
   const next = p => Math.max(p.cur.count, p.other?.count ?? 0) + 1;
   const texts = new Map();
   try {
     for (const [dest, src] of map) {
       const t = retarget(pairOf(src), dest, next(pairOf(dest)));
-      if (checkFormat(t, parse(t), 'mem')) throw new Error(`memory ${dest}: would not read back`);
-      texts.set(dest, t);
+      const doc = parse(t);
+      if (checkFormat(t, doc, 'mem')) throw new Error(`memory ${dest}: would not read back`);
+      texts.set(dest, { t, doc });
     }
-    if (nos.some(hasRec)) await rearrangeWave(map);
+    // recordings first, then the settings files (8 at once; doing both at the same time was slower
+    // on the unit's USB). One count over both, so it runs from the start. The written text is kept
+    // (no reading back).
     const target = q => (q.other ? q.other.name : partnerName(q.cur.name));
-    for (const [dest, t] of texts) await putFile(S.dir, target(pairOf(dest)), textToBytes(t));
-    for (const n of nos) { S.mems.set(n, await readPair(S.dir, n)); await ensure(n); }
+    const withRec = nos.some(hasRec);
+    let written = 0, moved = 0;
+    // only the veil's text changes: redrawing the whole page each step cost seconds
+    const show = () => { S.msg = `Moving… ${withRec ? Math.floor((moved + written) / 3) : written} / ${texts.size}`; busyVeil(); };
+    const writeOne = async dest => {
+      const { t, doc } = texts.get(dest);
+      const name = target(pairOf(dest));
+      await putFile(S.dir, name, textToBytes(t));
+      const p = await readPair(S.dir, dest);
+      if (p?.cur.name !== name) throw new Error(`memory ${dest}: ${name} did not take`);
+      Object.assign(p.cur, { text: t, doc, bad: '' });
+      S.mems.set(dest, p);
+      written++; show();
+    };
+    if (withRec) await rearrangeWave(map, () => { moved++; show(); });
+    const jobs = [...texts.keys()];
+    let k = 0;
+    await Promise.all(Array.from({ length: 8 }, async () => { while (k < jobs.length) await writeOne(jobs[k++]); }));
     S.msg = done;
     S.swap = null;
   } catch (e) {
-    S.msg = `Move failed: ${e.message}. Check these memories (a backup restores them).`;
+    S.msg = `Move failed: ${e.message}. Restore from a backup if they look wrong.`;
   }
   S.busy = false;
   render();
 }
 // recordings: copy every one involved to WAVE/_move first, then write each into its new place
-async function rearrangeWave(map) {
+// Moves a file by renaming it (instant, no data copied) where the browser can; otherwise
+// copies it and removes the original. Copying recordings over the unit's slow USB made a
+// move of a few memories take a minute.
+async function moveFile(fromDir, name, toDir, newName) {
+  const fh = await fromDir.getFileHandle(name);
+  if (fh.move) {
+    try { await fh.move(toDir, newName); return; } catch { /* not supported here: copy */ }
+  }
+  await putFile(toDir, newName, await fh.getFile());
+  await fromDir.removeEntry(name);
+}
+// 1. every recording of the memories involved goes aside into _move, 2. from there to its new
+// number. Both steps work on all memories at once: renaming along the chain one memory after
+// another (half the renames) took three times as long on the unit. onDone() is called once per
+// memory in each step.
+async function rearrangeWave(map, onDone = () => {}) {
   const wave = await S.root.getDirectoryHandle('WAVE', { create: true });
   const tmp = await wave.getDirectoryHandle('_move', { create: true });
   const had = new Map(); // src no -> [tracks with a file]
-  for (const src of new Set(map.values())) {
+  await Promise.all([...new Set(map.values())].map(async src => {
     const ts = [];
     for (let t = 1; t <= 5; t++) {
       const f = await wavFile(wave, src, t);
-      if (f.name) { await putFile(tmp, `${num3(src)}_${t}.WAV`, await (await f.dir.getFileHandle(f.name)).getFile()); ts.push(t); }
+      if (f.name) { await moveFile(f.dir, f.name, tmp, `${num3(src)}_${t}.WAV`); ts.push(t); }
     }
     had.set(src, ts);
-  }
-  for (const [dest, src] of map) {
-    for (let t = 1; t <= 5; t++) {
-      const name = `${num3(dest)}_${t}.WAV`;
-      const cur = await wavFile(wave, dest, t);
-      if (had.get(src).includes(t)) {
-        const d = cur.dir ?? await wave.getDirectoryHandle(`${num3(dest)}_${t}`, { create: true });
-        await putFile(d, name, await (await tmp.getFileHandle(`${num3(src)}_${t}.WAV`)).getFile());
-      } else if (cur.name) await cur.dir.removeEntry(name);
+    onDone();
+  }));
+  await Promise.all([...map].map(async ([dest, src]) => {
+    for (const t of had.get(src)) {
+      const d = await wave.getDirectoryHandle(`${num3(dest)}_${t}`, { create: true });
+      await moveFile(tmp, `${num3(src)}_${t}.WAV`, d, `${num3(dest)}_${t}.WAV`);
     }
-  }
+    onDone();
+  }));
   await wave.removeEntry('_move', { recursive: true });
 }
 
@@ -469,7 +510,6 @@ function swapPanel() {
   const why = swapCheck(a, b);
   const rec = hasRec(a) || hasRec(b);
   return h('div', { class: 'confirm' },
-    modePick(),
     h('strong', {}, `Swap ${label(a)} with`), ' ',
     h('select', { class: 'swapwith', onchange: e => { S.swap.with = Number(e.target.value); render(); } },
       [...S.mems.keys()].map(no => h('option', { value: no, selected: no === b, disabled: no === a }, label(no)))),
@@ -481,34 +521,27 @@ function swapPanel() {
       h('button', { class: 'primary', disabled: !!why || !!S.busy, onclick: () => swapMemories(a, b) }, 'Swap'),
       h('button', { onclick: () => { S.swap = null; render(); } }, 'Cancel')));
 }
-function modePick() {
-  return h('div', { class: 'modepick' }, [['swap', 'Swap'], ['move', 'Move']].map(([m, l]) =>
-    h('button', { class: (S.swap.mode ?? 'swap') === m ? 'sel' : '', onclick: () => { S.swap.mode = m; render(); } }, l)));
-}
 function movePanel(a, b, label) {
   const map = moveOrder(a, b);
   const why = a === b ? 'Pick another memory.' : rearrangeCheck(map);
   const rec = [...map.keys()].some(hasRec);
-  const lo = Math.min(a, b), hi = Math.max(a, b);
-  const shift = a < b ? `${num3(a + 1)}-${num3(b)} move up by one` : `${num3(b)}-${num3(a - 1)} move down by one`;
+  // the target was chosen by dragging: just say what happens
+  const shift = a < b ? `${num2(a + 1)}–${num2(b)} move up by one.` : `${num2(b)}–${num2(a - 1)} move down by one.`;
   return h('div', { class: 'confirm' },
-    modePick(),
-    h('strong', {}, `Move ${label(a)} to`), ' ',
-    h('select', { class: 'swapwith', onchange: e => { S.swap.with = Number(e.target.value); render(); } },
-      [...S.mems.keys()].map(no => h('option', { value: no, selected: no === b, disabled: no === a }, label(no)))),
+    h('strong', {}, `Move ${label(a)} to ${num2(b)}?`),
     a === b ? null : h('ul', {},
-      h('li', {}, `${label(a)} becomes memory ${num3(b)}; ${shift} (memories ${num3(lo)}-${num3(hi)} are rewritten).`),
-      rec ? h('li', {}, 'Recordings move with them (WAVE). This cannot be undone on the unit.') : null),
+      h('li', {}, shift),
+      rec ? h('li', {}, 'Recordings move too. Cannot be undone on the unit.') : null),
     why ? h('p', { class: 'note' }, why) : null,
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', disabled: !!why || !!S.busy, onclick: () => rearrange(map, `Moved ${num3(a)} to ${num3(b)}.`) }, 'Move'),
+      h('button', { class: 'primary', disabled: !!why || !!S.busy, onclick: () => rearrange(map, `Moved ${num2(a)} to ${num2(b)}.`) }, 'Move'),
       h('button', { onclick: () => { S.swap = null; render(); } }, 'Cancel')));
 }
 
 // ---------------------------------------------------------------- export patches
 // Each chosen memory goes to the PC as a folder "<NN> <name>" holding MEMORY.RC0 (its current
-// settings file as it is), TRACK1-5.WAV (its recordings) and patch.json. The PC folder is asked
-// for once and remembered. They can be loaded into any memory later.
+// settings file as it is) and TRACK1-5.WAV (its recordings). The PC folder is picked each time
+// (the dialog starts at the last one). They can be loaded into any memory later.
 const safeName = n => n.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Memory';
 async function uniqueDir(base, name) {
   for (let i = 1; ; i++) {
@@ -519,17 +552,12 @@ async function uniqueDir(base, name) {
     }
   }
 }
-async function exportPatches(nos) {
+// The PC folder is picked every time (the dialog starts at the last one).
+async function exportPatches(nos, base = S.libDir) {
   if (!S.dir || S.busy || !nos.length) return;
-  let base = S.libDir ?? await savedHandle('library');
-  if (base && !(await allow(base))) base = null;
-  if (!base) {
-    try { base = await window.showDirectoryPicker({ id: 'rc505mk2-library', mode: 'readwrite', startIn: 'documents' }); }
-    catch { return; }
-    saveHandle('library', base);
-  }
+  if (!base) return;
   S.libDir = base;
-  S.busy = true;
+  S.busy = true; S.msg = `Exporting… 0 / ${nos.length}`; render();
   let done = 0, noRec = 0;
   try {
     const wave = S.root ? await S.root.getDirectoryHandle('WAVE').catch(() => null) : null;
@@ -539,39 +567,190 @@ async function exportPatches(nos) {
       const name = nameOf(no).trimEnd();
       const d = await uniqueDir(base, `${String(no).padStart(2, '0')} ${safeName(name)}`);
       await putFile(d, 'MEMORY.RC0', textToBytes(pairOf(no).cur.text));
-      const tracks = [];
       if (hasRec(no)) {
         if (!wave) noRec++;
         else for (let t = 1; t <= 5; t++) {
           const f = await wavFile(wave, no, t);
-          if (f.name) { await putFile(d, `TRACK${t}.WAV`, await (await f.dir.getFileHandle(f.name)).getFile()); tracks.push(t); }
+          if (f.name) await putFile(d, `TRACK${t}.WAV`, await (await f.dir.getFileHandle(f.name)).getFile());
         }
       }
-      await putFile(d, 'patch.json', new TextEncoder().encode(JSON.stringify(
-        { app: 'rc505mk2-editor', version: VERSION, memory: no, name, tracks, exported: new Date().toISOString() }, null, 2)));
       done++;
-      S.msg = `Exporting… ${done} / ${nos.length}`; render();
+      S.msg = `Exporting… ${done} / ${nos.length}`; busyVeil();
     }
-    S.msg = `Exported ${done} patch${done === 1 ? '' : 'es'} to ${base.name}` +
-      (noRec ? ` (${noRec} without recordings: open the ROLAND folder to include them)` : '');
-    S.exp = null;
+    // the browser gives only the folder's name, not its path: say it is a folder on the PC
+    S.msg = `Exported ${done} patch${done === 1 ? '' : 'es'} to the PC.` +
+      (noRec ? ` ${noRec} without recordings: open the ROLAND folder to include them.` : '');
   } catch (e) {
     S.msg = `Export failed after ${done}: ${e.message}`;
   }
   S.busy = false;
   render();
 }
-function exportPanel() {
-  const nos = [...S.exp.pick].sort((x, y) => x - y);
-  const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
-  return h('div', { class: 'confirm' },
-    h('strong', {}, `Export ${nos.length === 1 ? 'this patch' : `these ${nos.length} patches`} to a folder on this PC?`),
-    h('ul', {},
-      h('li', {}, nos.map(label).join(', ')),
-      h('li', {}, 'Each becomes a folder "NN name" with its settings and recordings; it can be loaded into any memory later.')),
+async function exportTo(nos) {
+  let d;
+  try { d = await window.showDirectoryPicker({ id: 'rc505mk2-export', mode: 'readwrite', startIn: S.libDir ?? 'documents' }); }
+  catch { return; }
+  // remembered on its own (not the unit's folder): the next Export starts here
+  saveHandle('library', d);
+  await exportPatches(nos, d);
+}
+
+// ---------------------------------------------------------------- import / copy into memories
+// Loads into the chosen memories (the "⋯" row, or the selected rows) from:
+//  - a folder made by Export (MEMORY.RC0, TRACKn.WAV), or a folder holding several of them;
+//  - a backup (or any ROLAND / DATA folder): its memories, by number;
+//  - this folder ("Copy to…", or Ctrl+drag): another memory.
+// Settings get the target's number; recordings replace the target's recordings.
+const label2 = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
+// one source: label, load() -> {text, doc}, wav(t) -> File or null, noWave (recordings cannot be read)
+async function exportedPatch(d) {
+  const text = bytesToText(new Uint8Array(await (await (await d.getFileHandle('MEMORY.RC0')).getFile()).arrayBuffer()));
+  const doc = parse(text);
+  const tracks = [];
+  for (let t = 1; t <= 5; t++) {
+    try { await d.getFileHandle(`TRACK${t}.WAV`); tracks.push(t); }
+    catch (e) { if (e.name !== 'NotFoundError') throw e; }
+  }
+  return {
+    label: d.name, load: async () => ({ text, doc }),
+    wav: async t => (tracks.includes(t) ? (await d.getFileHandle(`TRACK${t}.WAV`)).getFile() : null),
+  };
+}
+// wave: the WAVE folder (or a promise of it), null when only DATA was picked
+function storedMemory(no, title, read, wave) {
+  return {
+    label: `${String(no).padStart(2, '0')} ${title.trimEnd()}`, no, noWave: !wave, load: read,
+    wav: async t => {
+      const w = await wave;
+      if (!w) return null;
+      const f = await wavFile(w, no, t);
+      return f.name ? (await f.dir.getFileHandle(f.name)).getFile() : null;
+    },
+  };
+}
+async function readSources(d) {
+  const has = async n => { try { await d.getFileHandle(n); return true; } catch { return false; } };
+  if (await has('MEMORY.RC0')) return { kind: 'lib', src: [await exportedPatch(d)] };
+  let data = d, wave = null;
+  try { data = await d.getDirectoryHandle('DATA'); wave = await d.getDirectoryHandle('WAVE').catch(() => null); } catch { /* DATA itself */ }
+  if (await hasMemory(data)) {
+    const src = [];
+    for (let no = 1; no <= 99; no++) {
+      const p = await readPair(data, no);
+      if (p) src.push(storedMemory(no, p.cur.title, async () => { const text = ascii(await p.cur.file.arrayBuffer()); return { text, doc: parse(text) }; }, wave));
+    }
+    return { kind: 'backup', src };
+  }
+  const subs = [];
+  for await (const [n, e] of d.entries()) if (e.kind === 'directory') subs.push([n, e]);
+  subs.sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+  const src = [];
+  for (const [, e] of subs) {
+    try { await e.getFileHandle('MEMORY.RC0'); } catch { continue; }
+    src.push(await exportedPatch(e));
+  }
+  return { kind: 'lib', src };
+}
+async function pickPatch(into) {
+  let d;
+  try { d = await window.showDirectoryPicker({ id: 'rc505mk2-library', mode: 'read', startIn: S.libDir ?? 'documents' }); }
+  catch { return; }
+  try {
+    const { kind, src } = await readSources(d);
+    if (!src.length) throw new Error(`${d.name}: nothing to import. Pick a folder made by Export, or a backup.`);
+    // which source goes into which memory: by number from a backup, in order from exported patches
+    const map = new Map(into.map((no, i) => {
+      if (kind === 'backup') { const k = src.findIndex(s => s.no === no); return [no, k]; }
+      return [no, i < src.length ? i : -1];
+    }));
+    if (kind === 'backup' && into.length === 1 && map.get(into[0]) < 0) map.set(into[0], 0);
+    S.imp = { from: d.name, src, into, map };
+  } catch (e) {
+    S.msg = `Import: ${e.message}`;
+  }
+  render();
+}
+// Copy a memory of this folder into another
+function copyTo(from, to) {
+  const p = pairOf(from);
+  S.imp = {
+    copy: from, into: [to], map: new Map([[to, 0]]),
+    src: [storedMemory(from, p.cur.title, async () => { await ensure(from); return { text: p.cur.text, doc: p.cur.doc }; },
+      S.root ? S.root.getDirectoryHandle('WAVE').catch(() => null) : null)],
+  };
+}
+async function importPatch() {
+  const pairs = [...S.imp.map].filter(([no, i]) => i >= 0 && !(S.imp.copy === no));
+  for (const [no] of pairs) await ensure(no);
+  const why = S.demo ? 'Preview: read-only.'
+    : pairs.some(([no]) => S.edits.has(no)) ? 'Save or revert the changes in these memories first.'
+    : pairs.map(([no]) => pairOf(no).cur.bad).find(Boolean)
+    || (pairs.some(([no]) => hasRec(no)) && !S.root ? 'Open the ROLAND folder (not DATA) so the recordings can be written.' : '');
+  if (why) { S.msg = why; return render(); }
+  S.busy = true; S.msg = 'Importing…'; render();
+  const done = [];
+  try {
+    // read and check every source first: nothing is written if one of them is unusable
+    const ready = [];
+    for (const [no, i] of pairs) {
+      const s = S.imp.src[i];
+      const { text, doc } = await s.load();
+      const bad = checkFormat(text, doc, 'mem');
+      if (bad) throw new Error(`${s.label}: ${bad.replace(/: shown read-only.*$/, '')}`);
+      const files = [];
+      for (let t = 1; t <= 5; t++) files[t] = await s.wav(t);
+      // recorded in the settings but no file: the recordings are missing
+      const lost = [1, 2, 3, 4, 5].filter(t => doc.fields.get(`mem/TRACK${t}|W`)?.value && !files[t]);
+      if (lost.length) throw new Error(s.noWave
+        ? `${s.label} has recordings: ${S.imp.copy ? 'open the ROLAND folder (not DATA)' : 'pick the backup folder that holds DATA and WAVE'}`
+        : `${s.label} has no recording for track ${lost.join(', ')}`);
+      if (files.some(Boolean) && !S.root) throw new Error('open the ROLAND folder (not DATA) so the recordings can be written');
+      ready.push({ no, s, text, doc, files });
+    }
+    const wave = S.root ? await S.root.getDirectoryHandle('WAVE', { create: true }) : null;
+    for (const { no, s, text, doc, files } of ready) {
+      const q = pairOf(no);
+      const out = retarget({ cur: { text, doc } }, no, Math.max(q.cur.count, q.other?.count ?? 0) + 1);
+      if (checkFormat(out, parse(out), 'mem')) throw new Error(`${s.label}: would not read back`);
+      if (wave) for (let t = 1; t <= 5; t++) {
+        const f = `${num3(no)}_${t}.WAV`;
+        const cur = await wavFile(wave, no, t);
+        if (files[t]) {
+          const d = cur.dir ?? await wave.getDirectoryHandle(`${num3(no)}_${t}`, { create: true });
+          await putFile(d, f, files[t]);
+        } else if (cur.name) await cur.dir.removeEntry(cur.name);
+      }
+      await putFile(S.dir, q.other ? q.other.name : partnerName(q.cur.name), textToBytes(out));
+      S.mems.set(no, await readPair(S.dir, no)); await ensure(no);
+      done.push(no);
+      S.msg = `Importing… ${done.length} / ${ready.length}`; busyVeil();
+    }
+    S.msg = pairs.length === 1 ? `${S.imp.copy ? 'Copied' : 'Imported'} into ${num2(pairs[0][0])}.`
+      : `Imported ${done.length} patches.`;
+    S.imp = null; S.picked.clear();
+  } catch (e) {
+    S.msg = `Import failed: ${e.message}.` + (done.length ? ` ${done.length} of ${pairs.length} were imported.` : ' Nothing was changed.');
+  }
+  S.busy = false;
+  render();
+}
+function importPanel() {
+  const { src, into, map, copy, from } = S.imp;
+  const pick = no => h('select', { class: 'swapwith', onchange: e => { map.set(no, Number(e.target.value)); render(); } },
+    [h('option', { value: -1, selected: map.get(no) < 0 }, '(unchanged)'),
+      ...src.map((s, i) => h('option', { value: i, selected: map.get(no) === i }, s.label))]);
+  const n = [...map].filter(([no, i]) => i >= 0 && no !== copy).length;
+  const body = copy
+    ? [h('strong', {}, `Copy ${label2(copy)} to`), ' ',
+      h('select', { class: 'swapwith', onchange: e => { const to = Number(e.target.value); S.imp.into = [to]; S.imp.map = new Map([[to, 0]]); render(); } },
+        [...S.mems.keys()].map(no => h('option', { value: no, selected: no === into[0], disabled: no === copy }, label2(no))))]
+    : [h('strong', {}, `Import from ${from}`),
+      h('div', { class: 'impmap' }, into.map(no => h('label', {}, h('span', {}, label2(no)), pick(no))))];
+  return h('div', { class: 'confirm' }, ...body,
+    h('ul', {}, h('li', {}, 'Replaced, recordings included. Cannot be undone on the unit.')),
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', disabled: !nos.length || !!S.busy || !!S.demo, onclick: () => exportPatches(nos) }, 'Export'),
-      h('button', { onclick: () => { S.exp = null; render(); } }, 'Cancel')));
+      h('button', { class: 'primary', disabled: !n || !!S.busy || !!S.demo, onclick: importPatch }, copy ? 'Copy' : n > 1 ? `Import ${n}` : 'Import'),
+      h('button', { onclick: () => { S.imp = null; render(); } }, 'Cancel')));
 }
 
 // ---------------------------------------------------------------- backup
@@ -585,45 +764,70 @@ async function allow(h) {
   const o = { mode: 'readwrite' };
   return (await h.queryPermission(o)) === 'granted' || (await h.requestPermission(o)) === 'granted';
 }
-async function backupTarget(pickAgain) {
-  let base = pickAgain ? null : S.backupDir ?? await savedHandle('backup');
-  if (base && !(await allow(base))) base = null;
-  if (!base) {
-    try {
-      base = await window.showDirectoryPicker({ id: 'rc505mk2-backup', mode: 'readwrite', startIn: 'documents' });
-    } catch { return null; }
-    saveHandle('backup', base);
-  }
+// The PC folder is picked every time (nothing starts on its own); the dialog starts at the last one.
+async function backupTarget() {
+  let base;
+  try {
+    base = await window.showDirectoryPicker({ id: 'rc505mk2-backup', mode: 'readwrite', startIn: S.backupDir ?? 'documents' });
+  } catch { return null; }
+  saveHandle('backup', base);
   S.backupDir = base;
   return base;
 }
-async function copyDir(from, to, onFile) {
-  for await (const [name, h] of from.entries()) {
-    if (h.kind === 'directory') await copyDir(h, await to.getDirectoryHandle(name, { create: true }), onFile);
-    else {
-      const w = await (await to.getFileHandle(name, { create: true })).createWritable();
-      await w.write(await h.getFile());
-      await w.close();
-      onFile(name);
+// Copies a folder tree. Each file is streamed (not read into memory), and several are copied at
+// once: one at a time, the per-file cost of the browser's safe writes (a temporary file, then a
+// rename) made a backup of the ~200 small files and ~500 folders slow.
+// onProgress({ files, totalFiles }) is called as it goes (the total is known before the first
+// file is written).
+async function copyDir(from, to, onProgress) {
+  const jobs = [];
+  const walk = async (src, dst) => {
+    const subs = [];
+    for await (const [name, h] of src.entries()) {
+      if (h.kind === 'directory') subs.push([h, name]);
+      else jobs.push({ dst, name, file: await h.getFile() });
     }
-  }
+    await Promise.all(subs.map(async ([h, name]) => walk(h, await dst.getDirectoryHandle(name, { create: true }))));
+  };
+  await walk(from, to);
+  const p = { files: 0, totalFiles: jobs.length };
+  onProgress(p);
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const { dst, name, file } = jobs[next++];
+      const w = await (await dst.getFileHandle(name, { create: true })).createWritable();
+      if (file.stream && w.getWriter) await file.stream().pipeTo(w); // closes w
+      else { await w.write(file); await w.close(); }
+      p.files++;
+      onProgress(p);
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
 }
-async function backup() {
+async function backup(base) {
   if (!S.dir || S.busy) return;
+  base ??= await backupTarget();
+  if (!base) return;
   // with the ROLAND folder, recordings (WAVE) are included; with only DATA, settings only
   let src = S.root ?? await savedHandle('root');
   if (src && !(await allow(src))) src = null;
-  const base = await backupTarget();
-  if (!base) return;
   const name = `RC-505mkII ${stamp()}`;
-  S.busy = true;
-  let n = 0;
+  S.busy = true; S.msg = 'Backing up…'; render();
+  let n = 0, shown = 0;
+  // progress: files so far of the total (shown at most ~5 times a second)
+  const tick = p => {
+    n = p.files;
+    if (Date.now() - shown < 200 && p.files < p.totalFiles) return;
+    shown = Date.now();
+    S.msg = `Backing up… ${p.files} / ${p.totalFiles} files`;
+    busyVeil();
+  };
   try {
     const dest = await base.getDirectoryHandle(name, { create: true });
-    const tick = () => { n++; if (n % 20 === 0) { S.msg = `Backing up… ${n} files`; render(); } };
     if (src) await copyDir(src, dest, tick);
     else await copyDir(S.dir, await dest.getDirectoryHandle('DATA', { create: true }), tick);
-    S.msg = `Backed up ${n} files to ${base.name} › ${name}${src ? '' : ' (DATA only: pick the ROLAND folder to include recordings)'}`;
+    S.msg = src ? 'Backed up to the PC.' : 'Backed up settings only: open the ROLAND folder to include recordings.';
     S.lastBackup = Date.now();
   } catch (e) {
     S.msg = `Backup failed after ${n} files: ${e.message}`;
@@ -1013,8 +1217,7 @@ function titleRow() {
     h('span', { class: 'num' }, String(S.sel).padStart(2, '0')),
     nameIn,
     h('label', { class: 'tlabel' }, 'Tempo'), tempoIn,
-    recorded ? h('span', { class: 'rectag', title: 'This memory has recorded phrases' }, 'Recorded') : null,
-    memActions());
+    recorded ? h('span', { class: 'rectag', title: 'This memory has recorded phrases' }, 'Recorded') : null);
 }
 
 // Light / Dark (sun / moon), in the top bar; kept in the browser.
@@ -1024,7 +1227,7 @@ const ICON = {
   dark: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
 };
 function modeSwitch() {
-  const NAMES = { light: 'Light', dark: 'Dark' };   // Catppuccin Latte / Frappé
+  const NAMES = { light: 'Light', dark: 'Dark' };   // Catppuccin Latte / Mocha
   return h('div', { class: 'mode' }, ['light', 'dark'].map(m => h('button', {
     class: S.mode === m ? 'sel' : '', title: NAMES[m],
     'aria-label': NAMES[m], innerHTML: ICON[m],
@@ -1061,23 +1264,45 @@ function tracksView() {
 }
 
 function list() {
-  return h('nav', {}, [...S.mems.keys()].map(no => {
+  const all = S.mems.size > 0 && S.picked.size === S.mems.size;
+  // select all / none (above the list, stays in view)
+  // with memories ticked, the actions for all of them sit here (no need for a row's "⋯")
+  const nos = [...S.picked].sort((x, y) => x - y);
+  const act = (title, icon, f, disabled, cls = '') => h('button', {
+    class: `iconbtn ${cls}`, title, 'aria-label': title, innerHTML: icon, disabled,
+    onclick: async () => { closePops(); await f(); render(); },
+  });
+  const head = h('div', { class: 'pickall' },
+    h('label', {},
+      h('input', {
+        type: 'checkbox', checked: all, indeterminate: S.picked.size > 0 && !all,
+        onclick: () => { closePops(); S.picked = all ? new Set() : new Set(S.mems.keys()); render(); },
+      }), S.picked.size ? `${S.picked.size} selected` : 'Select all'),
+    // always shown; greyed out until memories are ticked
+    h('span', { class: 'bulk' },
+      act(nos.length ? `Export ${nos.length}…` : 'Export (tick memories first)', ICON_EXPORT, () => exportTo(nos), !nos.length || !!S.demo),
+      act(nos.length ? `Import into ${nos.length}…` : 'Import (tick memories first)', ICON_IMPORT, () => pickPatch(nos), !nos.length || !!S.demo),
+      act(nos.length ? `Delete ${nos.length}…` : 'Delete (tick memories first)', ICON_DELETE, () => { S.del = { pick: nos }; }, !nos.length || !!S.demo, 'danger')));
+  return h('nav', { class: S.picked.size ? 'picking' : '' }, head, [...S.mems.keys()].map(no => {
     const n = nameOf(no).trimEnd();
-    const unused = n === `Memory${String(no).padStart(2, '0')}`;
     const picked = S.picked.has(no);
-    return h('div', { class: `row${no === S.sel ? ' sel' : ''}${picked ? ' picked' : ''}`, 'data-no': no }, h('button', {
-      draggable: !S.demo,
-      ondragstart: e => { e.dataTransfer.setData('text/plain', String(no)); e.dataTransfer.effectAllowed = 'move'; },
-      ondragover: e => { e.preventDefault(); e.currentTarget.classList.add('dropto'); },
-      ondragleave: e => e.currentTarget.classList.remove('dropto'),
-      ondrop: e => {
-        e.preventDefault();
-        const from = Number(e.dataTransfer.getData('text/plain'));
-        if (from && from !== no) { S.swap = { mode: 'move', with: no }; S.exp = S.del = null; select(from); }
-      },
-      class: `${no === S.sel ? 'sel' : ''}${unused ? ' unused' : ''}`,
+    const popFor = S.menu ?? (manyPop() ? null : S.del ? S.del.pick[0] : S.imp ? S.imp.into[0] : S.swap ? S.sel : null);
+    return h('div', { class: `row${no === S.sel ? ' sel' : ''}${picked ? ' picked' : ''}${popFor === no ? ' popfor' : ''}`, 'data-no': no },
+    // tick to select several (for Export, Import, Delete)
+    // the whole left edge of the row (not only the box) ticks it
+    h('label', { class: 'pick', onclick: e => e.stopPropagation() }, h('input', {
+      type: 'checkbox', checked: picked, 'aria-label': `Select ${String(no).padStart(2, '0')}`,
+      onclick: e => { e.stopPropagation(); closePops(); if (picked) S.picked.delete(no); else S.picked.add(no); render(); },
+    })),
+    h('button', {
+      // drag (by pointer, not the browser's drag and drop: so the wheel scrolls the list while
+      // dragging, and the list scrolls by itself near its top and bottom edge). See rowDrag().
+      onpointerdown: e => rowDrag(e, no),
+      class: no === S.sel ? 'sel' : '',
       // click: open it; Ctrl+click: add to / take from the selection; Shift+click: select a range
       onclick: e => {
+        if (S.dragged) { S.dragged = false; return; }
+        closePops();
         if (e.ctrlKey || e.metaKey) {
           if (!S.picked.size) S.picked.add(S.sel);
           if (picked && S.picked.size > 1) S.picked.delete(no); else S.picked.add(no);
@@ -1088,78 +1313,213 @@ function list() {
           S.picked = new Set([...S.mems.keys()].filter(k => k >= lo && k <= hi));
           return render();
         }
-        S.picked.clear();
         S.view = { ifx: null, tfx: null };
         select(no);
       },
+      title: 'Drag to move, Ctrl+drag to copy',
     }, h('span', { class: 'num' }, String(no).padStart(2, '0')), h('span', { class: 'nm' }, n),
-    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null));
+    S.edits.has(no) ? h('span', { class: 'dot', title: 'Changed' }) : null,
+    h('span', { class: 'grip', innerHTML: GRIP })),
+    // "⋯": what can be done with this memory (or with the selected ones)
+    h('button', {
+      class: 'rowmenu', title: 'Export, Import, Copy, Delete', 'aria-label': 'Memory menu',
+      onclick: e => { e.stopPropagation(); const open = S.menu === no; closePops(); S.menu = open ? null : no; render(); },
+      innerHTML: DOTS,
+    }));
   }));
 }
+// Lucide icons (ISC): upload = Export (out of the unit), download = Import (into it), trash-2
+const ICO = d => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON_EXPORT = ICO('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>');
+const ICON_IMPORT = ICO('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>');
+const ICON_DELETE = ICO('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>');
+// Dragging a row: move it there on release (Ctrl held: copy onto that memory). Starts after the
+// pointer has moved a few pixels, so a plain click still opens the memory.
+function rowDrag(e, from) {
+  if (e.button !== 0 || S.demo || S.busy) return;
+  const nav = e.currentTarget.closest('nav');
+  const x0 = e.clientX, y0 = e.clientY;
+  let on = false, last = e, target = null, raf = 0;
+  const rowAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('nav > .row');
+  const clear = () => nav.querySelectorAll('.dropabove, .dropbelow, .dropon').forEach(r => r.classList.remove('dropabove', 'dropbelow', 'dropon'));
+  const mark = () => {
+    clear();
+    const r = rowAt(nav.getBoundingClientRect().left + 40, last.clientY);
+    const no = r ? Number(r.dataset.no) : null;
+    target = no && no !== from ? no : null;
+    if (target) r.classList.add(last.ctrlKey || last.metaKey ? 'dropon' : target < from ? 'dropabove' : 'dropbelow');
+  };
+  // near the top or bottom edge the list scrolls, faster the closer the pointer is
+  const edge = () => {
+    raf = 0;
+    if (!on) return;
+    const b = nav.getBoundingClientRect(), zone = 48;
+    const d = last.clientY < b.top + zone ? -(b.top + zone - last.clientY) : last.clientY > b.bottom - zone ? last.clientY - (b.bottom - zone) : 0;
+    if (d) { nav.scrollTop += Math.sign(d) * Math.min(24, 2 + Math.abs(d) / 3); mark(); raf = requestAnimationFrame(edge); }
+  };
+  const move = ev => {
+    last = ev;
+    if (!on) {
+      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+      on = true; closePops(); S.drag = from;
+      nav.querySelector(`.row[data-no="${from}"]`)?.classList.add('dragging');
+      document.body.classList.add('rowdragging');
+    }
+    mark();
+    if (!raf) raf = requestAnimationFrame(edge);
+  };
+  const key = ev => { if (on && (ev.key === 'Control' || ev.key === 'Meta')) { last = Object.assign({}, { clientX: last.clientX, clientY: last.clientY, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey }); mark(); } if (ev.key === 'Escape') { target = null; end(); } };
+  const scroll = () => { if (on) mark(); };
+  const end = ev => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    window.removeEventListener('keydown', key, true);
+    window.removeEventListener('keyup', key, true);
+    nav.removeEventListener('scroll', scroll);
+    if (raf) cancelAnimationFrame(raf);
+    if (!on) return;
+    S.dragged = true; // swallow the click that follows the release
+    setTimeout(() => { S.dragged = false; }, 0);
+    S.drag = null; clear();
+    nav.querySelector('.dragging')?.classList.remove('dragging');
+    document.body.classList.remove('rowdragging');
+    if (!ev || ev.type !== 'pointerup' || !target) return;
+    const to = target;
+    if (ev.ctrlKey || ev.metaKey) { copyTo(from, to); return render(); }
+    // moved at once (no question): dragging it back undoes it
+    const msg = `Moved ${num2(from)} to ${num2(to)}.`;
+    rearrange(moveOrder(from, to), msg).then(() => { if (S.msg === msg) select(to); });
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  window.addEventListener('keydown', key, true);
+  window.addEventListener('keyup', key, true);
+  nav.addEventListener('scroll', scroll);
+}
+const GRIP = '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h10M2 7h10M2 10h10"/></svg>';
+const DOTS = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>';
 
-// Swap / Move / Export / Delete for the open memory, always on its title line. With several
-// memories selected in the list (Ctrl/Shift+click) and the open one among them, they act on all.
-function memActions() {
-  const no = S.sel;
+// Popups (the "⋯" menu and the confirmations) float next to the memory's row in the list,
+// so nothing else on the page moves. Clicking outside or Esc closes them.
+function closePops() { S.menu = null; S.swap = S.del = S.imp = null; S.confirm = false; }
+// several memories at once: next to the bar above the list (where those actions are)
+const manyPop = () => (S.del?.pick.length ?? 0) > 1 || (S.imp?.into.length ?? 0) > 1;
+function popAt(no) {
+  const r = document.querySelector(manyPop() ? 'nav > .pickall' : `nav .row[data-no="${no}"]`)?.getBoundingClientRect()
+    ?? document.querySelector('nav')?.getBoundingClientRect();
+  const ok = typeof r?.top === 'number';
+  const H = document.documentElement?.clientHeight || window.innerHeight || 800;
+  if (!ok) return 'top:64px; left:250px';
+  // rows in the upper half: opens downward from the row; lower half: upward, ending at the row.
+  // The tail points at the middle of the row.
+  // just outside the list (not over its scrollbar)
+  const nr = document.querySelector('nav')?.getBoundingClientRect();
+  const left = `left:${(typeof nr?.right === 'number' ? nr.right : r.right) + 10}px`;
+  if (r.top < H / 2) return `${left}; top:${r.top - 6}px; --ay:${r.height / 2 + 6}px`;
+  return `${left}; top:${r.bottom + 6}px; transform:translateY(-100%); --by:${r.height / 2 + 6}px`;
+}
+function fitPop(el) {
+  const r = el?.getBoundingClientRect?.(), H = document.documentElement?.clientHeight || window.innerHeight;
+  if (typeof r?.bottom !== 'number' || !H || r.bottom <= H - 12) return;
+  el.style.top = `${Math.max(64, H - 12 - r.height)}px`;
+}
+function popup(style, body) {
+  return h('div', { class: 'menuclose', onclick: () => { closePops(); render(); } },
+    h('div', { class: `rowpop${style.includes('--ay') ? ' bubble' : style.includes('--by') ? ' bubble up' : ''}`, style, onclick: e => e.stopPropagation() }, body));
+}
+// The menu of a memory. With several memories selected (Ctrl/Shift+click) and this one among
+// them, it acts on all of them.
+function rowMenu() {
+  const no = S.menu;
   const many = S.picked.size > 1 && S.picked.has(no);
+  // a single ticked memory: its menu acts on it as usual
   const nos = many ? [...S.picked].sort((x, y) => x - y) : [no];
-  const go = f => () => { S.swap = S.exp = S.del = null; f(); render(); };
-  const other = nos.length === 2 ? nos[1] : no === 1 ? 2 : 1;
-  return h('div', { class: 'memacts' },
-    h('button', {
-      disabled: nos.length > 2, title: nos.length === 2 ? `Swap ${num3(nos[0])} and ${num3(nos[1])}` : 'Swap this memory with another',
-      onclick: go(() => { S.picked.clear(); S.sel = nos[0]; S.swap = { mode: 'swap', with: other }; }),
-    }, 'Swap'),
-    h('button', {
-      disabled: nos.length > 1, title: 'Move this memory to another number (the ones between shift by one)',
-      onclick: go(() => { S.swap = { mode: 'move', with: no === 1 ? 2 : 1 }; }),
-    }, 'Move'),
-    h('button', { title: 'Save to a folder on this PC', onclick: go(() => { S.exp = { pick: new Set(nos) }; }) }, many ? `Export ${nos.length}` : 'Export'),
-    h('button', { class: 'danger', title: 'Make empty', onclick: go(() => { S.del = { pick: nos }; }) }, many ? `Delete ${nos.length}` : 'Delete'));
+  const go = f => async () => {
+    S.menu = null;
+    if (!many && S.sel !== no) await select(no);
+    await f();
+    render();
+  };
+  const item = (label, f, disabled, cls) => h('button', { onclick: go(f), disabled, class: cls }, label);
+  return popup(popAt(no), [
+    item(many ? `Export ${nos.length}…` : 'Export…', () => exportTo(nos), !!S.demo),
+    item(many ? `Import into ${nos.length}…` : 'Import…', () => pickPatch(nos), !!S.demo),
+    item('Copy to…', () => copyTo(no, no < 99 ? no + 1 : no - 1), many || !!S.demo),
+    h('hr'),
+    item(many ? `Delete ${nos.length}…` : 'Delete…', () => { S.del = { pick: nos }; }, false, 'danger'),
+  ]);
 }
 
 // ---------------------------------------------------------------- delete (back to an empty memory)
-// An empty memory is copied from one in the folder that was never saved (count 1-2, named
-// "MemoryNN"): untouched memories are identical apart from their name and number. Recordings
-// of the deleted memories are removed.
+// A deleted memory becomes an empty memory named MemoryNN; its recordings are removed. The empty
+// state is copied from an empty memory on the unit, recognised by a fingerprint of its content
+// without name, number and count (all empty memories are the same apart from those, and so are
+// the ones this editor deleted). It was first "saved at most twice", which found none once
+// memories had been deleted (deleting saves them).
+const EMPTY_SIG = 'e78699b9'; // FNV-1a of an untouched memory's text, as emptySig() computes it
+function emptySig(text) {
+  const s = text.replace(/<NAME>[\s\S]*?<\/NAME>/, '').replace(/<(mem|ifx|tfx) id="\d+">/g, '')
+    .replace(/<count>[0-9A-Fa-f]+<\/count>\s*$/, '');
+  let x = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; }
+  return x.toString(16);
+}
+let emptyMem = null;
 async function emptyTemplate() {
+  if (emptyMem) return emptyMem;
   for (const [no, q] of S.mems) {
-    if (q.cur.count > 2 || q.cur.title.trimEnd() !== `Memory${String(no).padStart(2, '0')}`) continue;
+    if (!/^Memory\d\d$/.test(q.cur.title.trimEnd())) continue; // cheap test before reading it
     await ensure(no);
-    if (!hasRec(no) && !q.cur.bad) return q;
+    if (!q.cur.bad && emptySig(q.cur.text) === EMPTY_SIG) {
+      emptyMem = { cur: { text: q.cur.text, doc: q.cur.doc } };
+      return emptyMem;
+    }
   }
   return null;
 }
 async function deleteMemories(nos) {
   if (S.demo || S.busy) return;
-  for (const n of nos) await ensure(n);
+  S.busy = true; S.msg = `Deleting… 0 / ${nos.length}`; render();
+  const stop = msg => { S.busy = false; S.msg = msg; render(); };
+  try { await Promise.all(nos.map(n => ensure(n))); } catch (e) { return stop(`Delete failed: ${e.message}`); }
   const why = nos.some(n => S.edits.has(n)) ? 'Save or revert the changes in these memories first.'
     : nos.map(n => pairOf(n)?.cur.bad).find(Boolean)
     || (nos.some(hasRec) && !S.root ? 'These memories have recordings: open the ROLAND folder (not DATA) to delete them too.' : '');
-  if (why) { S.msg = why; return render(); }
+  if (why) return stop(why);
   const tpl = await emptyTemplate();
-  if (!tpl) { S.msg = 'No untouched memory in this folder to copy the empty state from.'; return render(); }
-  S.busy = true; S.msg = 'Deleting…'; render();
+  if (!tpl) return stop('No empty memory on the unit to copy the empty state from.');
+  let done = 0;
   try {
     const wave = nos.some(hasRec) ? await S.root.getDirectoryHandle('WAVE') : null;
-    for (const n of nos) {
+    // several at once; the written text is kept as it is (no reading back)
+    const one = async n => {
       const q = pairOf(n);
       const name = `Memory${String(n).padStart(2, '0')}`.padEnd(12, ' ');
       const edits = new Map([...'ABCDEFGHIJKL'].map((t, i) => [`mem/NAME|${t}`, name.charCodeAt(i)]));
       const count = Math.max(q.cur.count, q.other?.count ?? 0) + 1;
-      const text = write(tpl.cur.text, tpl.cur.doc, edits, count).replace(/<mem id="\d+">/, `<mem id="${n - 1}">`);
-      if (checkFormat(text, parse(text), 'mem')) throw new Error(`memory ${n}: would not read back`);
-      if (wave) for (let t = 1; t <= 5; t++) {
+      const text = setMemNo(write(tpl.cur.text, tpl.cur.doc, edits, count), n);
+      const doc = parse(text);
+      if (checkFormat(text, doc, 'mem')) throw new Error(`memory ${n}: would not read back`);
+      if (wave && hasRec(n)) for (let t = 1; t <= 5; t++) {
         const f = await wavFile(wave, n, t);
         if (f.name) await f.dir.removeEntry(f.name);
       }
-      await putFile(S.dir, q.other ? q.other.name : partnerName(q.cur.name), textToBytes(text));
-      S.mems.set(n, await readPair(S.dir, n)); await ensure(n);
-    }
-    S.msg = `Deleted ${nos.map(n => num3(n)).join(', ')}.`;
+      const file = q.other ? q.other.name : partnerName(q.cur.name);
+      await putFile(S.dir, file, textToBytes(text));
+      const p = await readPair(S.dir, n);
+      if (p?.cur.name !== file) throw new Error(`memory ${n}: ${file} did not take`);
+      Object.assign(p.cur, { text, doc, bad: '' });
+      S.mems.set(n, p);
+      S.msg = `Deleting… ${++done} / ${nos.length}`; busyVeil();
+    };
+    let k = 0;
+    await Promise.all(Array.from({ length: 8 }, async () => { while (k < nos.length) await one(nos[k++]); }));
+    S.msg = nos.length === 1 ? `Deleted ${num2(nos[0])}.` : `Deleted ${nos.length} memories.`;
     S.del = null; S.picked.clear();
   } catch (e) {
-    S.msg = `Delete failed: ${e.message}. Check these memories (a backup restores them).`;
+    S.msg = `Delete failed: ${e.message}. Restore from a backup if they look wrong.`;
   }
   S.busy = false;
   render();
@@ -1169,11 +1529,10 @@ function deletePanel() {
   const label = no => `${String(no).padStart(2, '0')} ${nameOf(no).trimEnd()}`;
   const rec = nos.some(hasRec);
   return h('div', { class: 'confirm' },
-    h('strong', {}, `Delete ${nos.length === 1 ? 'this memory' : `these ${nos.length} memories`}?`),
+    h('strong', {}, nos.length === 1 ? `Delete ${label(nos[0])}?` : `Delete ${nos.length} memories?`),
     h('ul', {},
-      h('li', {}, nos.map(label).join(', ')),
-      h('li', {}, 'Each becomes an empty memory named MemoryNN.'),
-      rec ? h('li', {}, 'Their recordings (WAVE) are deleted too. This cannot be undone on the unit.') : null),
+      h('li', {}, nos.length === 1 ? 'It becomes an empty memory.' : 'They become empty memories.'),
+      rec ? h('li', {}, 'Recordings are deleted too. Cannot be undone on the unit.') : null),
     h('div', { class: 'actions' },
       h('button', { class: 'primary', disabled: !!S.busy, onclick: () => deleteMemories(nos) }, 'Delete'),
       h('button', { onclick: () => { S.del = null; render(); } }, 'Cancel')));
@@ -1210,13 +1569,21 @@ function revertAll() {
   render();
 }
 
+function saveAt() {
+  const r = document.querySelector('header button.primary')?.getBoundingClientRect();
+  return typeof r?.bottom === 'number' ? `top:${r.bottom + 6}px; right:${(window.innerWidth || 1400) - r.right}px; max-height:${(window.innerHeight || 800) - r.bottom - 18}px` : 'top:62px; right:12px';
+}
 function confirmPanel() {
   return h('div', { class: 'confirm' },
-    h('strong', {}, 'Write these files?'),
-    h('ul', {}, plan().map(x => h('li', {},
-      `${x.no === 'sys' ? '' : String(x.no).padStart(2, '0') + ' '}${nameOf(x.no).trimEnd()} → ${x.target} (${x.e.size} values, count ${x.count.toString(16).toUpperCase().padStart(4, '0')})`))),
+    // what is saved, in one line (no list of files)
+    h('strong', {}, (() => {
+      const nos = [...S.edits.keys()], mems = nos.filter(n => n !== 'sys');
+      const parts = [mems.length === 1 ? `${num2(mems[0])} ${nameOf(mems[0]).trimEnd()}` : mems.length ? `${mems.length} memories` : '',
+        S.edits.has('sys') ? 'the system settings' : ''].filter(Boolean);
+      return `Save ${parts.join(' and ')}?`;
+    })()),
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', onclick: save }, 'Write'),
+      h('button', { class: 'primary', onclick: save }, 'Save'),
       h('button', { onclick: () => { S.confirm = false; render(); } }, 'Cancel')));
 }
 
@@ -1260,14 +1627,13 @@ const store = { // localStorage may be missing or blocked; then the choice lasts
   get: k => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
 };
-// Two modes: Light (Catppuccin Latte) and Dark (Catppuccin Frappé: the CSS block data-tone=mid).
+// Two modes: Light (Catppuccin Latte) and Dark (Catppuccin Mocha: the CSS block data-tone=mid).
 // An old "mid" setting reads as dark.
 S.mode = ['dark', 'mid'].includes(store.get('rc505mk2-mode')) ? 'dark' : 'light';
 const applyMode = m => {
   document.documentElement.dataset.theme = m === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.tone = m === 'light' ? 'light' : 'mid';
 };
-try { S.path = JSON.parse(store.get('rc505mk2-path')) ?? undefined; } catch { /* none */ }
 applyMode(S.mode);
 function setMode(m) {
   S.mode = m;
@@ -1284,42 +1650,82 @@ function titleWithTabs(tabs) {
   return t;
 }
 
+// The result of an action (or why it could not run), shown briefly at the bottom of the window,
+// where it is seen (a status text in the header was not). Results go after 4 s; a reason that
+// needs doing something stays until clicked. Neither is styled as an error.
+let toastEl = null, toastSeen = '';
+function toast() {
+  if (S.busy || S.loading || !S.msg || S.msg === toastSeen) return;
+  if (/^(Loading|Preview)/.test(S.msg)) return;
+  toastSeen = S.msg;
+  const stays = !/^(Saved|Moved|Copied|Imported|Exported|Deleted|Backed up to|Swapped)\b/.test(S.msg) || /:/.test(S.msg);
+  toastEl?.remove();
+  const el = h('div', { class: 'toast', role: 'status', title: stays ? 'Click to close' : '' }, S.msg);
+  const close = () => {
+    el.remove();
+    if (toastEl === el) toastEl = null;
+    if (S.msg === toastSeen) { S.msg = ''; toastSeen = ''; }
+  };
+  el.addEventListener('click', close);
+  document.body.append(el);
+  toastEl = el;
+  if (!stays) setTimeout(close, 4000);
+}
+
+// While files are written (export, import, backup, delete, move) nothing can be touched. The veil
+// lives outside #app and stays put while only its text changes: rebuilt with the page on every
+// progress step, its spinner restarted each time and flickered.
+let veil = null;
+function busyVeil() {
+  if (!S.busy) { veil?.remove(); veil = null; return; }
+  if (!veil) {
+    veil = h('div', { class: 'busyveil', role: 'alert', 'aria-busy': 'true' },
+      h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', {}));
+    document.body.append(veil);
+  }
+  veil.querySelector('p').textContent = S.msg;
+}
 function render() {
   const app = document.getElementById('app');
   const n = S.edits.size;
   // the folder as a path (folder icon + names), then the actions that fit the state
-  const names = S.path ?? (S.saved ? [S.saved.name] : null);
+  const names = S.dir || S.demo ? S.path ?? [S.dir.name] : null;
   const pathBox = h('div', { class: `pathbox${S.dir || S.demo ? '' : ' closed'}`, title: names ? names.join(' / ') : '' },
     names ? names.map((n, i) => [i ? h('span', { class: 'sep' }, '›') : null, h('span', { class: 'seg' }, n)])
       : h('span', { class: 'none' }, 'No folder'));
   const header = h('header', {},
     h('div', { class: 'brand' }, 'RC-505mkII Editor'),
     pathBox,
-    !S.dir && !S.demo && S.saved ? h('button', { class: 'open', onclick: reopen, disabled: !!S.loading }, S.loading ? 'Loading…' : 'Open') : null,
     // folder button: pick another folder (or the first one)
     h('button', {
       class: 'iconbtn', onclick: openFolder, disabled: !!S.loading, innerHTML: FOLDER,
       title: names ? 'Change folder' : 'Choose folder', 'aria-label': names ? 'Change folder' : 'Choose folder',
     }),
-    // backup of the opened folder to the PC, next to the folder it copies (asks for the PC folder the first time)
+    // backup of the opened folder to the PC, next to the folder it copies (the PC folder is picked each time)
     h('button', {
-      class: 'backup', onclick: backup, disabled: !S.dir || !!S.loading || !!S.busy,
+      class: 'backup', onclick: () => backup(), disabled: !S.dir || !!S.loading || !!S.busy,
       title: 'Copy the RC-505mkII folder (settings and recordings) to a folder on this PC',
-    }, S.busy ? 'Backing up…' : 'Back up'),
-    h('span', { class: 'msg' }, S.msg),
-    // light / dark for the whole window
-    modeSwitch(),
+    }, S.busy ? 'Backing up…' : 'Back up all'),
+    h('span', { class: 'msg' }), // spacer (results show at the bottom: see toast())
     // gear: the system settings (press again to go back to the memory)
     S.sys ? h('button', {
       class: `iconbtn gear${S.sel === 'sys' ? ' sel' : ''}`, innerHTML: GEAR + (S.edits.has('sys') ? '<span class="dot"></span>' : ''),
       title: 'System settings', 'aria-label': 'System settings', 'aria-pressed': S.sel === 'sys' ? 'true' : 'false',
       onclick: () => { if (S.sel === 'sys') select(S.lastMem ?? 1); else { S.lastMem = S.sel; select('sys'); } },
     }) : null,
-    h('button', { disabled: !n, onclick: revertAll }, 'Revert'),
+    h('button', { class: 'revert', disabled: !n, onclick: revertAll }, 'Revert'),
     h('button', { class: 'primary', disabled: !n || S.demo, onclick: () => { S.confirm = true; render(); } },
-      n ? `Save (${n})` : 'Save'));
+      n ? `Save (${n})` : 'Save'),
+    // light / dark for the whole window, at the far right
+    modeSwitch());
   if (!S.mems.size) {
-    app.replaceChildren(header, h('div', { class: 'empty' }, S.loading ? S.msg : 'Open the ROLAND folder of the RC-505mkII.'));
+    // nothing open: the one thing to do, as a button in the middle
+    app.replaceChildren(header, h('div', { class: 'empty' }, S.loading
+      ? h('div', { class: 'start' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', {}, S.msg))
+      : h('div', { class: 'start' },
+      h('button', { class: 'primary', onclick: openFolder }, 'Open ROLAND folder…'),
+      h('p', {}, 'The ROLAND folder on the RC-505mkII drive (MENU > USB > STORAGE).'))));
+    toast();
     return;
   }
   const sysMode = S.sel === 'sys';
@@ -1330,7 +1736,7 @@ function render() {
   const tabs = h('div', { class: 'tabs' }, tabList.map(([k, l]) =>
     h('button', { class: cur === k ? 'sel' : '', onclick: () => { if (sysMode) S.sysTab = k; else S.tab = k; render(); } }, l)));
   const body = !mem() ? h('p', {}, 'No such memory.')
-    : !mem().cur.doc ? h('p', { class: 'loading' }, 'Loading...')
+    : !mem().cur.doc ? h('p', { class: 'loading' }, 'Loading…')
     : sysMode ? systemView()
     : S.tab === 'trk' ? tracksView() : fxView(S.tab);
   // keep the scroll positions across a re-render
@@ -1338,14 +1744,20 @@ function render() {
   const mainTop = app.querySelector('main')?.scrollTop ?? 0;
   app.replaceChildren(header, h('div', { class: 'layout' }, list(),
     h('main', {},
-      S.confirm ? confirmPanel() : null,
-      S.swap && S.sel !== 'sys' ? swapPanel() : null,
-      S.exp ? exportPanel() : null,
-      S.del ? deletePanel() : null,
       titleWithTabs(tabs), body)));
   // About: a small link at the bottom right of the window
   app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
+  // popups: next to the memory's row (Save: under the Save button)
+  const at = S.del ? S.del.pick[0] : S.imp ? S.imp.into[0] : S.sel;
+  const pop = S.menu != null ? rowMenu()
+    : S.confirm ? popup(saveAt(), confirmPanel())
+    : S.swap && S.sel !== 'sys' ? popup(popAt(at), swapPanel())
+    : S.del ? popup(popAt(at), deletePanel())
+    : S.imp ? popup(popAt(at), importPanel()) : null;
+  if (pop) { app.append(pop); const el = pop.querySelector('.rowpop'); if (!el?.classList?.contains('bubble')) fitPop(el); }
   if (S.about) app.append(aboutPanel());
+  busyVeil();
+  toast();
   app.querySelector('nav').scrollTop = navTop;
   app.querySelector('main').scrollTop = mainTop;
 }
@@ -1358,9 +1770,9 @@ if (demo) {
   if (q.get('mode')) { S.mode = q.get('mode') === 'light' ? 'light' : 'dark'; applyMode(S.mode); }
   if (q.get('about')) S.about = true;
   if (q.get('swap')) S.swap = { with: Number(q.get('swap')), mode: q.get('swapmode') ?? 'swap' };
-  if (q.get('exp')) S.exp = { pick: new Set([1, 33]) };
   if (q.get('pick')) q.get('pick').split(',').forEach(n => S.picked.add(Number(n)));
   if (q.get('del')) S.del = { pick: [...S.picked] };
+  if (q.get('menu')) S.menu = Number(q.get('menu'));
   S.sel = q.get('no') === 'sys' ? 'sys' : Number(q.get('no') ?? 1);
   if (q.get('systab')) S.sysTab = q.get('systab');
   if (q.get('bank')) S.view[S.tab] = q.get('bank');
@@ -1369,23 +1781,31 @@ if (demo) {
 }
 else {
   render();
-  savedDir().then(async dir => {
-    if (!dir) return;
-    S.saved = dir;
-    // Open at once if the browser still allows access; otherwise one click on "Open <name>".
-    if ((await dir.queryPermission({ mode: 'readwrite' })) === 'granted') await loadFolder(dir);
-    else render();
-  });
+  // The folder is picked every time (so a backup is never edited by mistake for the unit);
+  // the last one is kept only so the dialog starts there.
+  savedDir().then(dir => { S.saved = dir; });
+  savedHandle('library').then(d => { if (d) S.libDir = d; });
+  savedHandle('backup').then(d => { if (d) S.backupDir = d; });
 }
 
 // Keys: Up/Down = previous/next memory, Ctrl+S = save.
 window.addEventListener('keydown', e => {
+  if (S.busy) { e.preventDefault(); return; } // no keys while files are written
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     if (S.edits.size && !S.demo) { S.confirm = true; render(); }
     return;
   }
-  if (e.key === 'Escape' && S.confirm) { S.confirm = false; render(); return; }
+  if (e.key === 'Escape' && (S.menu != null || S.confirm || S.swap || S.del || S.imp)) { closePops(); render(); return; }
+  const typing = e.target.matches?.('input, select, textarea');
+  if (e.key === 'Escape' && S.picked.size) { S.picked.clear(); render(); return; }
+  // Delete: delete the selected memories (asks first); Ctrl+A: select all memories
+  if (e.key === 'Delete' && !typing && !S.demo && S.sel !== 'sys' && S.mems.size) {
+    closePops(); S.del = { pick: S.picked.size ? [...S.picked].sort((x, y) => x - y) : [S.sel] }; render(); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !typing && S.mems.size) {
+    e.preventDefault(); S.picked = new Set(S.mems.keys()); render(); return;
+  }
   if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
   const t = e.target;
   if (t.matches?.('input, select, textarea')) return; // arrows change the value there
@@ -1399,5 +1819,5 @@ window.addEventListener('keydown', e => {
 
 // Ask before leaving the page with unsaved changes.
 window.addEventListener('beforeunload', e => {
-  if (S.edits.size) e.preventDefault();
+  if (S.edits.size || S.busy) e.preventDefault(); // also while files are being written
 });

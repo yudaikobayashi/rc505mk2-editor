@@ -77,4 +77,7 @@ if (b.rec) {
   assert.deepEqual(left, []);
 }
 fs.rmSync(tmp, { recursive: true });
+// all three numbers in each written file agree (mem, ifx, tfx)
+const allIds = vm.runInContext('[...S.mems.values()].filter(p => p.cur.text).map(p => p.cur.text)', ctx).map(t => [...t.matchAll(/<(?:mem|ifx|tfx) id="([0-9]+)">/g)].map(m => m[1]));
+for (const ids of allIds) assert.ok(ids.length === 3 && ids[0] === ids[1] && ids[1] === ids[2], 'ids ' + ids.join(','));
 console.log('ok');
