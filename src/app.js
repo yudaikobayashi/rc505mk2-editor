@@ -14,7 +14,7 @@ const S = {
   msg: '',
 };
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const REPO = 'https://github.com/yudaikobayashi/rc505mk2-editor';
 const BANKS = ['A', 'B', 'C', 'D'];
 const INSERT = {
