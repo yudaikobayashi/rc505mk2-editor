@@ -14,7 +14,7 @@ const S = {
   msg: '',
 };
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const REPO = 'https://github.com/yudaikobayashi/rc505mk2-editor';
 const BANKS = ['A', 'B', 'C', 'D'];
 const INSERT = {
@@ -1788,6 +1788,8 @@ function render() {
       : h('div', { class: 'start' },
       h('button', { class: 'primary', onclick: openFolder }, 'Open ROLAND folder…'),
       h('p', {}, 'The ROLAND folder on the RC-505mkII drive (MENU > USB > STORAGE).'))));
+    app.append(h('button', { class: 'aboutlink', onclick: () => { S.about = true; render(); } }, 'About'));
+    if (S.about) app.append(aboutPanel());
     toast();
     return;
   }
