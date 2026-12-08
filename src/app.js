@@ -24,7 +24,7 @@ const INSERT = {
 const typeName = (ctx, i) => (FX_TYPES[ctx].find(t => t[0] === i)?.[1] ?? `?${i}`);
 // Display case: "SW MODE" -> "SW Mode", "D.LEVEL" -> "D.Level", "OSC_BOT" -> "Osc Bot".
 // Only ALL-CAPS words change; short codes stay; words with digits (1/4, 4MEAS) and mixed case (kHz) are kept.
-const KEEP = new Set(['SW', 'FX', 'EQ', 'SEQ', 'NS', 'USB', 'MIDI', 'PC', 'RX', 'CTL', 'INST1', 'INST2', 'LPF', 'BPF', 'HPF', 'ON', 'OFF', 'MIC', 'INST', 'G2B', 'LFO', 'BPM', 'TR', 'CTL', 'EXP']);
+const KEEP = new Set(['SW', 'FX', 'EQ', 'SEQ', 'NS', 'USB', 'MIDI', 'PC', 'RX', 'CTL', 'INST1', 'INST2', 'LPF', 'BPF', 'HPF', 'ON', 'OFF', 'MIC', 'INST', 'G2B', 'LFO', 'BPM', 'TR', 'CTL', 'EXP', 'CC']);
 const nice = s => String(s).replace(/[A-Za-z0-9][A-Za-z0-9#']*/g, w =>
   /\d/.test(w) || w.length === 1 || w !== w.toUpperCase() || KEEP.has(w) ? w : w[0] + w.slice(1).toLowerCase())
   .replace(/#/g, '♯');   // "#" in note and key names -> ♯
@@ -147,6 +147,11 @@ async function select(no) {
   } catch (e) {
     S.msg = `Cannot read memory ${no}: ${e.message}`;
   }
+  // the unit starts on the memory shown here: a change of the system settings, saved with Save
+  if (no !== 'sys' && S.sys && !S.demo) {
+    try { await ensure('sys'); } catch { /* left as it is */ }
+    if (!S.sys.cur.bad && orig('sys', LAST_MEM) != null) put(LAST_MEM, no - 1, 'sys');
+  }
   if (S.sel === no) render();
 }
 
@@ -219,9 +224,14 @@ async function loadFolder(dir, names) {
     S.msg = `Cannot read the folder: ${e.message}`;
   }
   S.loading = false;
+  // open the memory the unit was last on (SETUP A: memory number - 1; not in the Parameter Guide)
+  try { await ensure('sys'); } catch { /* no system settings: open the first memory */ }
+  const last = orig('sys', LAST_MEM);
+  if (S.mems.has(last + 1)) S.sel = last + 1;
   if (!S.mems.has(S.sel)) S.sel = [...S.mems.keys()][0] ?? 1;
   await select(S.sel);
 }
+const LAST_MEM = 'sys/SETUP|A';
 
 // Read-only preview: ?demo=<path of a DATA folder under this server>
 async function openDemo(base) {
@@ -1263,6 +1273,55 @@ function tracksView() {
         h('tr', {}, h('th', {}, nice(name)), [1, 2, 3, 4, 5].map(t => cell(t, tag, kind)))))));
 }
 
+// ASSIGN1-16 (memory settings). Tags: A SW, C SOURCE, D SOURCE MODE, E/F ACT LO/HI, H TARGET,
+// I/J TARGET MIN/MAX (B, G always 0). SOURCE and TARGET are indexes into the Parameter Guide's lists,
+// with "TRK1-5 x" expanded track by track and "A-D x" FX by FX; checked against memories set on
+// the unit (CC 65-74 -> TRK1-5 REC/PLY and STOP, CC 91-94 -> IN FX A-D, TRACK buttons -> UN/RED).
+// On the unit 790 shows MIDI CC#000, so PANEL MODE is 789: INST1, 2 GAIN taken as one target (a guess).
+const ASSIGN_SOURCES = [
+  ...[1, 2, 3, 4, 5].map(t => `Track ${t} Rec/Overdub`), ...[1, 2, 3, 4, 5].map(t => `Track ${t} Play/Stop`), 'Sync Start/Stop',
+  ...['FX Button', 'Track Button', 'FX Button (Undo)', 'Track Button (Undo)'].flatMap(b => [1, 2, 3, 4, 5].map(t => `Track ${t} ${b}`)),
+  'Input FX Knob', 'Track FX Knob', 'CTL1', 'CTL2', 'CTL3', 'CTL4', 'EXP1', 'EXP2',
+  ...Array.from({ length: 31 }, (_, i) => `MIDI CC ${i + 1}`), ...Array.from({ length: 32 }, (_, i) => `MIDI CC ${i + 64}`),
+];
+const ASSIGN_TARGETS = (() => {
+  const trk = ['Rec/Play', 'Play/Stop', 'Stop', 'Clear', 'Reverse', 'Undo/Redo', 'Mark Back', 'Rec Back', 'Mark Set', 'Mark Clear', 'Level'];
+  const fx = ['', ' Control', ' Type', ' Type +', ' Type −', ' SW Mode', ' Param 1', ' Param 2', ' Param 3', ' Param 4',
+    ' SEQ', ' SEQ Sync', ' SEQ Retrigger', ' SEQ Rate', ' SEQ Max'];
+  const fxBlock = p => [p, `${p} Target +`, `${p} Target −`, `${p} Bank +`, `${p} Bank −`, `${p} SW Mode`,
+    ...BANKS.flatMap(s => fx.map(f => `${p} ${s}${f}`)),
+    ...BANKS.flatMap(b => BANKS.flatMap(s => fx.map(f => `${p} ${b}-${s}${f}`))),
+    ...fx.map(f => `${p} Current${f}`)];
+  const lr = (a, b) => [`${a}-L${b}`, `${a}-R${b}`];
+  return [
+    ...[1, 2, 3, 4, 5].flatMap(t => trk.map(f => `Track ${t} ${f}`)),
+    ...trk.map(f => `Current Track ${f}`), 'Current Track +', 'Current Track −', 'Current Track Number',
+    'All Start/Stop', 'Tap Tempo', 'Tempo',
+    ...fxBlock('Input FX'), ...fxBlock('Track FX'),
+    'Rhythm Start/Stop', 'Rhythm Start', 'Rhythm Stop', 'Rhythm Level', 'MIC Mute', 'MIC1 Mute', 'MIC2 Mute',
+    ...[1, 2, 3, 4, 5].flatMap(t => ['Fader', 'One Shot', 'Pan', 'FX', 'Speed', 'Bounce In'].map(f => `Track ${t} ${f}`)),
+    'Dub Mode', 'Auto Rec', 'Bounce', 'Rhythm Variation', 'Rhythm Kit', 'MIC1 Level', 'MIC2 Level',
+    ...lr('INST1', ' Level'), ...lr('INST1', ' Mute'), ...lr('INST2', ' Level'), ...lr('INST2', ' Mute'),
+    'Loop Level', ...lr('Main', ' Level'), ...lr('Sub1', ' Level'), ...lr('Sub2', ' Level'), 'Phones Level', 'Master Level',
+    'INST1, 2 Gain', 'EQ MIC1', 'EQ MIC2', ...lr('EQ INST1', ''), ...lr('EQ INST2', ''), 'Input Thru',
+    ...lr('EQ Main', ''), ...lr('EQ Sub1', ''), ...lr('EQ Sub2', ''), 'Undo/Redo Mode',
+    ...Array.from({ length: 32 }, (_, i) => `Send MIDI CC ${i}`), ...Array.from({ length: 64 }, (_, i) => `Send MIDI CC ${i + 64}`),
+  ];
+})();
+function assignView() {
+  const k = (i, t) => `mem/ASSIGN${i}|${t}`;
+  const rows = Array.from({ length: 16 }, (_, j) => j + 1).filter(i => has(k(i, 'H')));
+  return h('section', { class: 'panel' },
+    h('table', { class: 'trk assign' },
+      h('thead', {}, h('tr', {}, h('th'), h('th', {}, 'SW'), h('th', {}, 'Source'), h('th', {}, 'Mode'), h('th', {}, 'Target'))),
+      h('tbody', {}, rows.map(i => h('tr', { class: val(k(i, 'A')) ? '' : 'off' },
+        h('th', {}, String(i)),
+        h('td', { class: mark(k(i, 'A')) }, check(k(i, 'A'))),
+        h('td', { class: mark(k(i, 'C')) }, choice(k(i, 'C'), ASSIGN_SOURCES)),
+        h('td', { class: mark(k(i, 'D')) }, choice(k(i, 'D'), ['MOMENT', 'TOGGLE'])),
+        h('td', { class: mark(k(i, 'H')) }, choice(k(i, 'H'), ASSIGN_TARGETS)))))));
+}
+
 function list() {
   const all = S.mems.size > 0 && S.picked.size === S.mems.size;
   // select all / none (above the list, stays in view)
@@ -1578,8 +1637,12 @@ function confirmPanel() {
     // what is saved, in one line (no list of files)
     h('strong', {}, (() => {
       const nos = [...S.edits.keys()], mems = nos.filter(n => n !== 'sys');
+      const se = S.edits.get('sys');
+      // the start memory alone (changed by opening a memory) is said as what it does
+      const start = se && se.size === 1 && se.has(LAST_MEM) ? `start on ${num2(se.get(LAST_MEM) + 1)}` : '';
       const parts = [mems.length === 1 ? `${num2(mems[0])} ${nameOf(mems[0]).trimEnd()}` : mems.length ? `${mems.length} memories` : '',
-        S.edits.has('sys') ? 'the system settings' : ''].filter(Boolean);
+        se && !start ? 'the system settings' : ''].filter(Boolean);
+      if (start) return parts.length ? `Save ${parts.join(' and ')}, and ${start}?` : `Start the unit on ${num2(se.get(LAST_MEM) + 1)}?`;
       return `Save ${parts.join(' and ')}?`;
     })()),
     h('div', { class: 'actions' },
@@ -1731,14 +1794,14 @@ function render() {
   const sysMode = S.sel === 'sys';
   const tabList = sysMode
     ? [['input', 'Input'], ['output', 'Output'], ['mixer', 'Mixer'], ['eq', 'EQ'], ['midi', 'MIDI / USB']]
-    : [['ifx', 'Input FX'], ['tfx', 'Track FX'], ['trk', 'Tracks']];
+    : [['ifx', 'Input FX'], ['tfx', 'Track FX'], ['trk', 'Tracks'], ['asg', 'Assign']];
   const cur = sysMode ? S.sysTab : S.tab;
   const tabs = h('div', { class: 'tabs' }, tabList.map(([k, l]) =>
     h('button', { class: cur === k ? 'sel' : '', onclick: () => { if (sysMode) S.sysTab = k; else S.tab = k; render(); } }, l)));
   const body = !mem() ? h('p', {}, 'No such memory.')
     : !mem().cur.doc ? h('p', { class: 'loading' }, 'Loading…')
     : sysMode ? systemView()
-    : S.tab === 'trk' ? tracksView() : fxView(S.tab);
+    : S.tab === 'trk' ? tracksView() : S.tab === 'asg' ? assignView() : fxView(S.tab);
   // keep the scroll positions across a re-render
   const navTop = app.querySelector('nav')?.scrollTop ?? 0;
   const mainTop = app.querySelector('main')?.scrollTop ?? 0;
